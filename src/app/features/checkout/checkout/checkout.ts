@@ -13,12 +13,10 @@ import {
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { AuthFacade } from '../../../core/facades/auth.facade';
 import { EmailjsService, PedidoEmail } from '../../../core/services/emailjs.service';
-import {
-  gerarNumeroPedido,
-  gerarChaveDemonstracao,
-} from '../../../core/utils/genereate.core';
+import { MercadoPagoService } from '../../../core/services/mercado-pago.service';
+import { gerarNumeroPedido, gerarChaveDemonstracao } from '../../../core/utils/genereate.core';
 
-type Metodo = 'pix' | 'cartao' | 'boleto';
+type Metodo = 'pix' | 'cartao' | 'boleto' | 'mercado-pago';
 type Etapa = 'dados' | 'pix' | 'boleto';
 
 interface BoletoGerado {
@@ -108,8 +106,12 @@ function gerarPontosQr(semente: string): { x: number; y: number }[] {
 function gerarBoleto(total: number, vencimento: Date): BoletoGerado {
   const base = Date.UTC(1997, 9, 7);
   const alvo = Date.UTC(vencimento.getFullYear(), vencimento.getMonth(), vencimento.getDate());
-  const fator = String(Math.floor((alvo - base) / 86400000)).padStart(4, '0').slice(-4);
-  const valor = String(Math.round(total * 100)).padStart(10, '0').slice(-10);
+  const fator = String(Math.floor((alvo - base) / 86400000))
+    .padStart(4, '0')
+    .slice(-4);
+  const valor = String(Math.round(total * 100))
+    .padStart(10, '0')
+    .slice(-10);
 
   const campo1 = '34191' + digitosAleatorios(5);
   const campo2 = digitosAleatorios(11);
@@ -143,6 +145,7 @@ export class Checkout implements OnInit, OnDestroy {
   carrinhoFacade = inject(CarrinhoFacade);
   authFacade = inject(AuthFacade);
   private emailjsService = inject(EmailjsService);
+  private mercadoPagoService = inject(MercadoPagoService);
   private platformId = inject(PLATFORM_ID);
   private fb = inject(FormBuilder);
 
@@ -154,8 +157,10 @@ export class Checkout implements OnInit, OnDestroy {
   processandoPagamento = signal<boolean>(false);
   erroPagamento = signal<string | null>(null);
 
-  // O endereço só é pedido por cartão (antifraude) e boleto (dados do pagador). PIX não precisa.
-  precisaEndereco = computed(() => this.metodoPagamento() !== 'pix');
+  // Endereço somente para cartão e boleto.
+  precisaEndereco = computed(
+    () => this.metodoPagamento() === 'cartao' || this.metodoPagamento() === 'boleto',
+  );
 
   // pedido
   pedidoAtual = signal<PedidoEmail | null>(null);
@@ -223,7 +228,7 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    // PIX é o método inicial: cartão e endereço ficam desligados (não entram na validação)
+    // PIX é o método inicial: cartão e endereço ficam desligados
     this.cartao.disable();
     this.endereco.disable();
 
@@ -249,7 +254,12 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   nomeMetodo(metodo: Metodo): string {
-    return { pix: 'PIX', cartao: 'Cartão de crédito', boleto: 'Boleto bancário' }[metodo];
+    return {
+      pix: 'PIX',
+      cartao: 'Cartão de crédito',
+      boleto: 'Boleto bancário',
+      'mercado-pago': 'Mercado Pago',
+    }[metodo];
   }
 
   get rotuloBotao(): string {
@@ -259,6 +269,8 @@ export class Checkout implements OnInit, OnDestroy {
         return 'Gerar QR Code PIX';
       case 'boleto':
         return 'Gerar boleto';
+      case 'mercado-pago':
+        return 'Continuar com Mercado Pago';
       default:
         return `Pagar ${this.moeda(this.carrinhoFacade.total())}`;
     }
@@ -273,15 +285,15 @@ export class Checkout implements OnInit, OnDestroy {
     this.metodoPagamento.set(metodo);
     this.erroPagamento.set(null);
 
-    // campos do cartão: só no cartão
+    // Campos do cartão: só no cartão.
     if (metodo === 'cartao') {
       this.cartao.enable();
     } else {
       this.cartao.disable();
     }
 
-    // endereço: cartão e boleto pedem; PIX não
-    if (metodo === 'pix') {
+    // Endereço: cartão e boleto pedem; PIX e Mercado Pago não.
+    if (metodo === 'pix' || metodo === 'mercado-pago') {
       this.endereco.disable();
     } else {
       this.endereco.enable();
@@ -330,6 +342,13 @@ export class Checkout implements OnInit, OnDestroy {
     if (this.processandoPagamento()) return;
 
     this.erroPagamento.set(null);
+
+    // Mercado Pago possui fluxo próprio: não conclui nem simula uma compra aqui.
+    if (this.metodoPagamento() === 'mercado-pago') {
+      this.pagarComMercadoPago();
+      return;
+    }
+
     this.montarPedido();
 
     switch (this.metodoPagamento()) {
@@ -356,7 +375,7 @@ export class Checkout implements OnInit, OnDestroy {
     }
   }
 
-  // Cria o pedido (cópia dos itens do carrinho) e guarda na sessão
+  // Cria o pedido (cópia dos itens do carrinho) e guarda na sessão.
   private montarPedido(): void {
     const email = this.formulario.get('email')?.value as string;
     const itens = this.carrinhoFacade.itens().map((item) => ({ ...item }));
@@ -379,6 +398,56 @@ export class Checkout implements OnInit, OnDestroy {
         JSON.stringify({ externalReference: pedido.numeroPedido, pedido }),
       );
     }
+  }
+
+  // ---------- Mercado Pago ----------
+
+  private pagarComMercadoPago(): void {
+    if (!isPlatformBrowser(this.platformId)) {
+      this.erroPagamento.set('O pagamento só pode ser iniciado pelo navegador.');
+      return;
+    }
+
+    const email = String(this.formulario.get('email')?.value ?? '').trim();
+    const itens = this.carrinhoFacade.itens();
+
+    if (!itens.length) {
+      this.erroPagamento.set('Seu carrinho está vazio.');
+      return;
+    }
+
+    if (!email) {
+      this.erroPagamento.set('Informe seu e-mail para continuar.');
+      return;
+    }
+
+    this.processandoPagamento.set(true);
+
+    this.mercadoPagoService.criarPreferencia(itens, email).subscribe({
+      next: (preferencia) => {
+        // Exige o endereço de teste para impedir redirecionamento acidental
+        // para um checkout de produção.
+        const linkTeste = preferencia.sandboxInitPoint;
+
+        if (!linkTeste) {
+          this.processandoPagamento.set(false);
+          this.erroPagamento.set(
+            'O backend não retornou o link de teste do Mercado Pago. Verifique a configuração da preferência no servidor.',
+          );
+          return;
+        }
+
+        window.location.href = linkTeste;
+      },
+      error: (erro) => {
+        console.error('Erro ao criar preferência do Mercado Pago:', erro);
+        this.processandoPagamento.set(false);
+        this.erroPagamento.set(
+          erro?.error?.message ||
+            'Não foi possível iniciar o pagamento pelo Mercado Pago. Tente novamente.',
+        );
+      },
+    });
   }
 
   // ---------- PIX ----------
@@ -429,7 +498,7 @@ export class Checkout implements OnInit, OnDestroy {
       }
     }, 1000);
 
-    // "o banco avisou que o PIX caiu"
+    // Simulação local: não representa uma confirmação bancária real.
     this.agendar(() => this.concluirCompra(), 10000);
   }
 
@@ -473,7 +542,7 @@ export class Checkout implements OnInit, OnDestroy {
     }, 2500);
   }
 
-  // ---------- conclusão ----------
+  // ---------- conclusão das simulações locais ----------
 
   async copiar(texto: string, alvo: 'pix' | 'boleto'): Promise<void> {
     try {
@@ -485,7 +554,8 @@ export class Checkout implements OnInit, OnDestroy {
     }
   }
 
-  // Pagamento aprovado: gera as chaves, manda o e-mail e ESVAZIA O CARRINHO
+  // Usado apenas pelas simulações locais de PIX, boleto e cartão.
+  // Não chamar para o retorno do Mercado Pago sem validação do backend.
   private concluirCompra(): void {
     if (this.compraFinalizada()) return;
 

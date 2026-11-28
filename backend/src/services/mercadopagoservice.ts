@@ -124,6 +124,7 @@ export async function criarPreferenciaMercadoPago(itens: ItemCheckout[], email: 
   return {
     id: resultado.id,
     initPoint: resultado.init_point,
+    sandboxInitPoint: resultado.sandbox_init_point,
     externalReference,
   };
 }
