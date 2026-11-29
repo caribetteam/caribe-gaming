@@ -142,6 +142,9 @@ function gerarBoleto(total: number, vencimento: Date): BoletoGerado {
   styleUrl: './checkout.css',
 })
 export class Checkout implements OnInit, OnDestroy {
+PagarAgora() {
+throw new Error('Method not implemented.');
+}
   carrinhoFacade = inject(CarrinhoFacade);
   authFacade = inject(AuthFacade);
   private emailjsService = inject(EmailjsService);
