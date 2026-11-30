@@ -22,7 +22,7 @@ import { JogoCard } from '../../core/models/jogo';
 import { LoaderBarco } from '../../features/produtos/carregamento/cacrregamento-barco';
 
 import Swiper from 'swiper';
-import { EffectCoverflow, EffectCards, Pagination, Navigation, Autoplay } from 'swiper/modules';
+import { EffectCoverflow, Pagination, Navigation, Autoplay } from 'swiper/modules';
 import EmblaCarousel, { EmblaCarouselType } from 'embla-carousel';
 
 interface GameItem {
@@ -102,19 +102,19 @@ export class Home implements OnInit, OnDestroy {
   @ViewChild('recommendedSwiper') recommendedSwiperRef?: ElementRef<HTMLDivElement>;
   @ViewChild('recommendedPrevBtn') recommendedPrevRef?: ElementRef<HTMLButtonElement>;
   @ViewChild('recommendedNextBtn') recommendedNextRef?: ElementRef<HTMLButtonElement>;
-  @ViewChild('recentSwiper') recentSwiperRef?: ElementRef<HTMLDivElement>;
 
   private swiperHero?: Swiper;
   private swiperHeroVertical?: Swiper;
   private emblaOfertas?: EmblaCarouselType;
   private swiperRecomendados?: Swiper;
-  private swiperRecentes?: Swiper;
 
   ofertasSnapCount = 0;
   ofertasSelectedIndex = 0;
 
   carregado = false;
   activeHeroIndex = 0;
+  recentIndex = 0;
+  recentAnimKey = 0;
   readonly AUTOPLAY_MS = 5000;
   private countdownTimer?: ReturnType<typeof setInterval>;
   private toastTimer?: ReturnType<typeof setTimeout>;
@@ -209,6 +209,24 @@ export class Home implements OnInit, OnDestroy {
     return Array.from({ length: this.ofertasSnapCount }, (_, i) => i);
   }
 
+  get cartaAtualRecente(): GameItem | undefined {
+    if (this.recentlyViewedGames.length === 0) return undefined;
+    const idx = Math.min(Math.max(this.recentIndex, 0), this.recentlyViewedGames.length - 1);
+    return this.recentlyViewedGames[idx];
+  }
+
+  get cartasExibidasEsquerda(): GameItem[] {
+    if (this.recentlyViewedGames.length === 0) return [];
+    const idx = Math.min(Math.max(this.recentIndex, 0), this.recentlyViewedGames.length - 1);
+    return this.recentlyViewedGames.slice(0, idx);
+  }
+
+  get baralhoDireitaVirado(): GameItem[] {
+    if (this.recentlyViewedGames.length === 0) return [];
+    const idx = Math.min(Math.max(this.recentIndex, 0), this.recentlyViewedGames.length - 1);
+    return this.recentlyViewedGames.slice(idx + 1);
+  }
+
   ngOnInit() {
     if (!isPlatformBrowser(this.platformId)) return;
 
@@ -236,13 +254,11 @@ export class Home implements OnInit, OnDestroy {
     this.swiperHeroVertical?.destroy(true, true);
     this.emblaOfertas?.destroy();
     this.swiperRecomendados?.destroy(true, true);
-    this.swiperRecentes?.destroy(true, true);
   }
 
   private inicializarCarrosseis(): void {
     if (!isPlatformBrowser(this.platformId)) return;
 
-    // 1. Hero Banner (Swiper horizontal + vertical aninhado, com setas e bolinhas)
     if (this.heroSwiperRef?.nativeElement && this.heroGames.length > 0) {
       const indiceAtual = Math.min(this.activeHeroIndex, this.heroGames.length - 1);
       this.swiperHero?.destroy(true, true);
@@ -292,10 +308,8 @@ export class Home implements OnInit, OnDestroy {
       }
     }
 
-    // 2. Ofertas Especiais (Embla Carousel Loop)
     this.inicializarEmblaOfertas();
 
-    // 3. Coverflow 3D (Recomendados para Você, com setas)
     if (this.recommendedSwiperRef?.nativeElement && this.recommendedGames.length > 0) {
       this.swiperRecomendados?.destroy(true, true);
       const slideInicial = Math.min(2, Math.floor(this.recommendedGames.length / 2));
@@ -322,17 +336,6 @@ export class Home implements OnInit, OnDestroy {
           prevEl: this.recommendedPrevRef?.nativeElement ?? null,
           nextEl: this.recommendedNextRef?.nativeElement ?? null,
         },
-      });
-    }
-
-    // 4. Effect Cards (Vistos Recentemente)
-    if (this.recentSwiperRef?.nativeElement && this.recentlyViewedGames.length > 0) {
-      this.swiperRecentes?.destroy(true, true);
-
-      this.swiperRecentes = new Swiper(this.recentSwiperRef.nativeElement, {
-        modules: [EffectCards],
-        effect: 'cards',
-        grabCursor: true,
       });
     }
   }
@@ -384,6 +387,35 @@ export class Home implements OnInit, OnDestroy {
     }
     this.activeHeroIndex = index;
     this.cdr.markForCheck();
+  }
+
+  avancarCartaRecente(event?: Event): void {
+    event?.stopPropagation();
+    if (this.recentlyViewedGames.length === 0) return;
+    if (this.recentIndex < this.recentlyViewedGames.length - 1) {
+      this.recentIndex++;
+      this.recentAnimKey++;
+      this.cdr.markForCheck();
+    }
+  }
+
+  voltarCartaRecente(event?: Event): void {
+    event?.stopPropagation();
+    if (this.recentlyViewedGames.length === 0) return;
+    if (this.recentIndex > 0) {
+      this.recentIndex--;
+      this.recentAnimKey++;
+      this.cdr.markForCheck();
+    }
+  }
+
+  selecionarCartaExibida(index: number, event?: Event): void {
+    event?.stopPropagation();
+    if (index >= 0 && index < this.recentlyViewedGames.length && index !== this.recentIndex) {
+      this.recentIndex = index;
+      this.recentAnimKey++;
+      this.cdr.markForCheck();
+    }
   }
 
   private montarHome(): void {
@@ -496,6 +528,10 @@ export class Home implements OnInit, OnDestroy {
       .map((id) => mapaItens.get(id))
       .filter((item): item is GameItem => !!item)
       .slice(0, 8);
+
+    if (this.recentIndex >= this.recentlyViewedGames.length) {
+      this.recentIndex = 0;
+    }
 
     let generoTop = '';
     let maxScore = 0;

@@ -392,7 +392,7 @@
       </section>
     }
 
-    <!-- 5. RECOMENDADOS PARA VOCÊ (SWIPER COVERFLOW 3D + BOTÕES) -->
+    <!-- 5. RECOMENDADOS PARA VOCÊ (SWIPER COVERFLOW 3D + BOTÕES NAS LATERAIS) -->
     @if (recommendedGames.length > 0) {
       <section class="carousel-section">
         <div class="section-header">
@@ -406,8 +406,8 @@
               }
             </span>
           </div>
-          <div class="section-actions">
-            @if (generoRecomendado) {
+          @if (generoRecomendado) {
+            <div class="section-actions">
               <a
                 class="ver-todos-btn"
                 routerLink="/jogos"
@@ -415,29 +415,20 @@
               >
                 Mais de {{ generoRecomendado }}
               </a>
-            }
-            <div class="carousel-nav">
-              <button
-                #recommendedPrevBtn
-                type="button"
-                class="scroll-btn"
-                aria-label="Recomendado anterior"
-              >
-                &#10094;
-              </button>
-              <button
-                #recommendedNextBtn
-                type="button"
-                class="scroll-btn"
-                aria-label="Próximo recomendado"
-              >
-                &#10095;
-              </button>
             </div>
-          </div>
+          }
         </div>
 
         <div class="recommended-wrapper">
+          <button
+            #recommendedPrevBtn
+            type="button"
+            class="recommended-side-btn recommended-side-btn--prev"
+            aria-label="Recomendado anterior"
+          >
+            &#10094;
+          </button>
+
           <div #recommendedSwiper class="swiper recommended-swiper">
             <div class="swiper-wrapper">
               @for (game of recommendedGames; track game.id) {
@@ -488,6 +479,15 @@
             </div>
             <div class="swiper-pagination recommended-pagination"></div>
           </div>
+
+          <button
+            #recommendedNextBtn
+            type="button"
+            class="recommended-side-btn recommended-side-btn--next"
+            aria-label="Próximo recomendado"
+          >
+            &#10095;
+          </button>
         </div>
       </section>
     }
@@ -699,56 +699,144 @@
       </section>
     }
 
-    <!-- 10. VISTOS RECENTEMENTE (SWIPER EFFECT CARDS) -->
-    @if (recentlyViewedGames.length > 0) {
+    <!-- 10. VISTOS RECENTEMENTE (EXIBIDAS À ESQUERDA, ATUAL NO MEIO, BARALHO VIRADO À DIREITA) -->
+    @if (recentlyViewedGames.length > 0 && cartaAtualRecente; as atual) {
       <section class="recent-section" aria-label="Vistos recentemente">
         <div class="section-header">
           <div class="section-title-group">
             <h2>🕒 Vistos Recentemente</h2>
-            <span class="section-subtitle"
-              >Arraste as cartas para revisitar os jogos que você abriu</span
-            >
+            <span class="section-subtitle">
+              Exibidas à esquerda, carta atual no centro e baralho virado à direita
+            </span>
+          </div>
+          <div class="section-actions">
+            <div class="carousel-nav">
+              <button
+                type="button"
+                class="scroll-btn"
+                aria-label="Carta anterior"
+                [disabled]="recentIndex === 0"
+                (click)="voltarCartaRecente($event)"
+              >
+                &#10094;
+              </button>
+              <button
+                type="button"
+                class="scroll-btn"
+                aria-label="Próxima carta do baralho"
+                [disabled]="recentIndex >= recentlyViewedGames.length - 1"
+                (click)="avancarCartaRecente($event)"
+              >
+                &#10095;
+              </button>
+            </div>
           </div>
         </div>
 
-        <div class="recent-cards-wrapper">
-          <div #recentSwiper class="swiper recent-cards-swiper">
-            <div class="swiper-wrapper">
-              @for (game of recentlyViewedGames; track game.id) {
-                <div class="swiper-slide recent-deck-slide">
-                  <a
-                    class="recent-deck-card"
-                    [routerLink]="['/produto', game.slug]"
-                    (click)="aoClicarNoJogo(game)"
-                  >
-                    <img
-                      [src]="game.capa || game.horizontal"
-                      [alt]="game.title"
-                      loading="lazy"
-                      decoding="async"
-                      (error)="imagemCardFalhou($event, game)"
-                    />
-                    <div class="recent-deck-overlay">
-                      <button
-                        type="button"
-                        class="quick-add-btn visible-btn"
-                        [class.added]="adicionadoRecentemente.has(game.id)"
-                        [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
-                        (click)="adicionarRapido($event, game)"
-                      >
-                        {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
-                      </button>
-
-                      <div class="recent-deck-info">
-                        <span class="recent-deck-genre">{{ game.subtitle }}</span>
-                        <strong>{{ game.title }}</strong>
-                        <span class="recent-deck-price">{{ game.promoPrice }}</span>
-                      </div>
-                    </div>
-                  </a>
-                </div>
+        <div class="recent-table-stage">
+          <!-- Esquerda: cartas já exibidas -->
+          <div class="recent-zone recent-zone--left" aria-label="Cartas já exibidas">
+            <span class="recent-zone-label">Exibidas ({{ cartasExibidasEsquerda.length }})</span>
+            <div class="recent-played-stack">
+              @for (game of cartasExibidasEsquerda; track game.id; let idx = $index) {
+                <button
+                  type="button"
+                  class="recent-mini-card recent-mini-card--animated"
+                  [style.--stack-offset.px]="idx * 14"
+                  [style.--stack-rot.deg]="(idx - cartasExibidasEsquerda.length) * 3"
+                  [title]="'Voltar para ' + game.title"
+                  (click)="selecionarCartaExibida(idx, $event)"
+                >
+                  <img
+                    [src]="game.capa || game.horizontal"
+                    [alt]="game.title"
+                    loading="lazy"
+                    decoding="async"
+                    (error)="imagemCardFalhou($event, game)"
+                  />
+                </button>
+              }
+              @if (cartasExibidasEsquerda.length === 0) {
+                <div class="recent-empty-slot">Nenhuma ainda</div>
               }
             </div>
+          </div>
+
+          <!-- Centro: carta em exibição com animação por troca -->
+          <div class="recent-zone recent-zone--center" aria-label="Carta em exibição">
+            <span class="recent-zone-label">
+              Em exibição ({{ recentIndex + 1 }}/{{ recentlyViewedGames.length }})
+            </span>
+            @for (step of [recentAnimKey]; track step) {
+              <div class="recent-deck-slide recent-deck-slide--active recent-card-enter">
+                <a
+                  class="recent-deck-card"
+                  [routerLink]="['/produto', atual.slug]"
+                  (click)="aoClicarNoJogo(atual)"
+                >
+                  <img
+                    [src]="atual.capa || atual.horizontal"
+                    [alt]="atual.title"
+                    loading="lazy"
+                    decoding="async"
+                    (error)="imagemCardFalhou($event, atual)"
+                  />
+                  <div class="recent-deck-overlay">
+                    <button
+                      type="button"
+                      class="quick-add-btn visible-btn"
+                      [class.added]="adicionadoRecentemente.has(atual.id)"
+                      [attr.aria-label]="'Adicionar ao carrinho: ' + atual.title"
+                      (click)="adicionarRapido($event, atual)"
+                    >
+                      {{ adicionadoRecentemente.has(atual.id) ? '✓' : '+' }}
+                    </button>
+
+                    <div class="recent-deck-info">
+                      <span class="recent-deck-genre">{{ atual.subtitle }}</span>
+                      <strong>{{ atual.title }}</strong>
+                      <span class="recent-deck-price">{{ atual.promoPrice }}</span>
+                    </div>
+                  </div>
+                </a>
+              </div>
+            }
+          </div>
+
+          <!-- Direita: baralho virado de cabeça para baixo -->
+          <div
+            class="recent-zone recent-zone--right"
+            aria-label="Baralho virado de cabeça para baixo"
+          >
+            <span class="recent-zone-label">Baralho ({{ baralhoDireitaVirado.length }})</span>
+            @for (step of [recentAnimKey]; track step) {
+              <div
+                class="recent-upside-stack recent-upside-stack--animated"
+                [class.is-clickable]="baralhoDireitaVirado.length > 0"
+                (click)="avancarCartaRecente($event)"
+              >
+                @for (card of baralhoDireitaVirado; track card.id; let rIdx = $index) {
+                  <div
+                    class="recent-card-back"
+                    [style.--deck-x.px]="rIdx * 6"
+                    [style.--deck-y.px]="rIdx * -3"
+                    [style.--deck-rot.deg]="rIdx % 2 === 0 ? 2 : -2"
+                  >
+                    <img
+                      src="/img/carta-verso-caribes.png"
+                      alt="Verso da carta Caribe's Gaming"
+                      class="recent-card-back__img"
+                      loading="lazy"
+                      decoding="async"
+                      (error)="$any($event.target).style.display = 'none'"
+                    />
+                  </div>
+                }
+                @if (baralhoDireitaVirado.length === 0) {
+                  <div class="recent-empty-slot">Fim do baralho</div>
+                }
+              </div>
+            }
           </div>
         </div>
       </section>
