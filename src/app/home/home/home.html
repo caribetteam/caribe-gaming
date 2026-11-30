@@ -1,124 +1,164 @@
-<app-header></app-header>
+<app-header />
 
 <main class="main-container">
   @if (!carregado) {
-    <app-loader-barco texto="Procurando as melhores ofertas..."></app-loader-barco>
+    <app-loader-barco />
   } @else {
-    <!-- =====================================================================
-1. HERO BANNER PRINCIPAL (SWIPER EFFECT FADE)
-         ===================================================================== -->
+    <!-- 1. HERO BANNER PRINCIPAL (SWIPER HORIZONTAL + VERTICAL, COM BOLINHAS E SETAS) -->
     @if (heroGames.length > 0) {
-      <section class="hero-banner">
-        <div #heroSwiper class="swiper hero-swiper">
+      <section class="hero-banner" aria-label="Destaques em banner">
+        <div #heroSwiper class="swiper hero-swiper swiper-h">
           <div class="swiper-wrapper">
-            @for (hero of heroGames; track hero.id; let first = $first) {
+            @for (hero of heroGames; track hero.id; let first = $first; let i = $index) {
               <div class="swiper-slide hero-swiper-slide">
-                <div class="hero-slide" (click)="irParaPaginaDoJogo(hero)">
-                  @if (hero.image) {
-                    <img
-                      [src]="hero.image"
-                      [alt]="hero.title"
-                      class="hero-image"
-                      [attr.fetchpriority]="first ? 'high' : null"
-                      (error)="bannerFalhou(hero.id)"
-                    />
-                  }
-                  <div class="hero-overlay"></div>
-                </div>
-
-                <div class="hero-content">
-                  <div class="hero-details">
-                    <span class="badge">{{ hero.badge }}</span>
-                    <h1 class="hero-title" (click)="irParaPaginaDoJogo(hero)">
-                      {{ hero.title }}
-                    </h1>
-                    <p class="hero-subtitle">{{ hero.subtitle }}</p>
-
-                    <div class="price-action">
-                      @if (hero.discount) {
-                        <span class="discount-tag">{{ hero.discount }}</span>
+                @if (i === 1 && verticalHeroGames.length > 0) {
+                  <div #heroVerticalSwiper class="swiper hero-swiper-v swiper-v">
+                    <div class="swiper-wrapper">
+                      @for (subGame of verticalHeroGames; track subGame.id; let subIdx = $index) {
+                        <div
+                          class="swiper-slide hero-v-slide"
+                          (click)="irParaPaginaDoJogo(subGame)"
+                        >
+                          <img
+                            [src]="
+                              subIdx === 0
+                                ? subGame.image || subGame.horizontal
+                                : subGame.horizontal || subGame.capa
+                            "
+                            [alt]="subGame.title"
+                            class="hero-image hero-image--vertical"
+                            (error)="imagemCardFalhou($event, subGame)"
+                          />
+                          <div class="hero-overlay"></div>
+                          <div class="hero-content">
+                            <div class="hero-details">
+                              <span class="badge">{{ subGame.badge || 'EM PROMOÇÃO' }}</span>
+                              <h2 class="hero-title">{{ subGame.title }}</h2>
+                              <p class="hero-subtitle">{{ subGame.subtitle }}</p>
+                              <div class="price-action">
+                                @if (subGame.discount) {
+                                  <span class="discount-tag">{{ subGame.discount }}</span>
+                                }
+                                <div class="prices">
+                                  @if (subGame.originalPrice) {
+                                    <span class="old-price">{{ subGame.originalPrice }}</span>
+                                  }
+                                  <span class="promo-price">{{ subGame.promoPrice }}</span>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
                       }
-                      <div class="prices">
-                        @if (hero.originalPrice) {
-                          <span class="old-price">{{ hero.originalPrice }}</span>
-                        }
-                        <span class="promo-price">{{ hero.promoPrice }}</span>
+                    </div>
+
+                    <button
+                      #heroVPrevBtn
+                      type="button"
+                      class="hero-arrow hero-arrow--v-prev"
+                      aria-label="Slide vertical anterior"
+                      (click)="$event.stopPropagation()"
+                    >
+                      &#9650;
+                    </button>
+                    <button
+                      #heroVNextBtn
+                      type="button"
+                      class="hero-arrow hero-arrow--v-next"
+                      aria-label="Próximo slide vertical"
+                      (click)="$event.stopPropagation()"
+                    >
+                      &#9660;
+                    </button>
+
+                    <div class="swiper-pagination hero-v-pagination"></div>
+                  </div>
+                } @else {
+                  <div class="hero-slide" (click)="irParaPaginaDoJogo(hero)">
+                    @if (hero.image || hero.horizontal) {
+                      <img
+                        [src]="hero.image || hero.horizontal"
+                        [alt]="hero.title"
+                        class="hero-image"
+                        [attr.fetchpriority]="first ? 'high' : null"
+                        (error)="bannerFalhou(hero.id)"
+                      />
+                    }
+                    <div class="hero-overlay"></div>
+                    <div class="hero-content">
+                      <div class="hero-details">
+                        <span class="badge">{{ hero.badge }}</span>
+                        <h2 class="hero-title">{{ hero.title }}</h2>
+                        <p class="hero-subtitle">{{ hero.subtitle }}</p>
+
+                        <div class="price-action">
+                          @if (hero.discount) {
+                            <span class="discount-tag">{{ hero.discount }}</span>
+                          }
+                          <div class="prices">
+                            @if (hero.originalPrice) {
+                              <span class="old-price">{{ hero.originalPrice }}</span>
+                            }
+                            <span class="promo-price">{{ hero.promoPrice }}</span>
+                          </div>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        class="buy-btn"
-                        (click)="$event.stopPropagation(); comprarAgora(hero)"
-                      >
-                        COMPRAR AGORA
-                      </button>
                     </div>
                   </div>
-                </div>
+                }
               </div>
             }
           </div>
 
-          <div class="swiper-button-prev hero-swiper-prev" aria-label="Slide anterior"></div>
-          <div class="swiper-button-next hero-swiper-next" aria-label="Próximo slide"></div>
-          <div class="swiper-pagination hero-swiper-pagination"></div>
-        </div>
+          <button
+            #heroPrevBtn
+            type="button"
+            class="hero-arrow hero-arrow--prev"
+            aria-label="Destaque anterior"
+            (click)="$event.stopPropagation()"
+          >
+            &#10094;
+          </button>
+          <button
+            #heroNextBtn
+            type="button"
+            class="hero-arrow hero-arrow--next"
+            aria-label="Próximo destaque"
+            (click)="$event.stopPropagation()"
+          >
+            &#10095;
+          </button>
 
-        <div class="hero-indicators-overlay">
-          <div class="hero-indicators" role="tablist" aria-label="Destaques do banner">
-            @for (game of heroGames; track game.id; let i = $index) {
-              <button
-                type="button"
-                role="tab"
-                class="indicator-btn"
-                [class.active]="activeHeroIndex === i"
-                [attr.aria-selected]="activeHeroIndex === i"
-                [title]="game.title"
-                (click)="selectHero(i)"
-              >
-                <span class="indicator-num">0{{ i + 1 }}</span>
-                <strong class="indicator-title">{{ game.title }}</strong>
-              </button>
-            }
-          </div>
+          <div class="swiper-pagination hero-h-pagination"></div>
         </div>
       </section>
     }
 
-    <!-- =====================================================================
-2. FAIXA INTEGRADA DE DIFERENCIAIS DA LOJA
-         ===================================================================== -->
-    <section class="trust-strip-wrapper" aria-label="Vantagens Caribe's Gaming">
+    <!-- 2. FAIXA DE DIFERENCIAIS DA LOJA -->
+    <section class="trust-strip-wrapper" aria-label="Vantagens da loja">
       <div class="trust-strip">
         <div class="trust-item">
           <div class="trust-icon-box" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"
-              />
+              <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
             </svg>
           </div>
           <div class="trust-text">
-            <strong>Entrega Digital Imediata</strong>
-            <span>Chave liberada após aprovação</span>
+            <strong>Entrega Imediata</strong>
+            <span>Ativação digital na hora</span>
           </div>
         </div>
 
         <div class="trust-item">
           <div class="trust-icon-box" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"
-              />
-              <path stroke-linecap="round" stroke-linejoin="round" d="m9 12 2 2 4-4" />
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="M9 12l2 2 4-4" />
             </svg>
           </div>
           <div class="trust-text">
             <strong>Chaves 100% Originais</strong>
-            <span>Ativação oficial na Steam</span>
+            <span>Procedência garantida</span>
           </div>
         </div>
 
@@ -126,43 +166,39 @@
           <div class="trust-icon-box" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <rect x="2" y="5" width="20" height="14" rx="2" />
-              <line x1="2" y1="10" x2="22" y2="10" />
+              <path d="M2 10h20" />
             </svg>
           </div>
           <div class="trust-text">
-            <strong>Pix & Cartão</strong>
-            <span>Pagamento rápido e protegido</span>
+            <strong>Pix e Parcelamento</strong>
+            <span>Pagamento rápido e seguro</span>
           </div>
         </div>
 
         <div class="trust-item">
           <div class="trust-icon-box" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M3 18v-6a9 9 0 0 1 18 0v6" />
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
               <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
                 d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"
               />
             </svg>
           </div>
           <div class="trust-text">
-            <strong>Suporte Especializado</strong>
-            <span>Atendimento gamer dedicado</span>
+            <strong>Suporte Gamer</strong>
+            <span>Ajuda dedicada do início ao fim</span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- =====================================================================
-3. CARROSSEL: OFERTAS ESPECIAIS (EMBLA LOOP)
-         ===================================================================== -->
+    <!-- 3. CARROSSEL: OFERTAS ESPECIAIS (EMBLA LOOP) -->
     @if (offerGames.length > 0) {
       <section class="carousel-section">
         <div class="section-header">
           <div class="section-title-group">
             <h2>🔥 Ofertas Especiais</h2>
-            <span class="section-subtitle">Os maiores descontos disponíveis agora</span>
+            <span class="section-subtitle">Maiores descontos selecionados do catálogo</span>
           </div>
           <div class="section-actions">
             <a class="ver-todos-btn" routerLink="/jogos">Ver todos</a>
@@ -170,7 +206,7 @@
               <button
                 type="button"
                 class="scroll-btn"
-                aria-label="Oferta anterior"
+                aria-label="Rolar ofertas para a esquerda"
                 (click)="rolarOfertasEmbla('prev')"
               >
                 &#10094;
@@ -178,7 +214,7 @@
               <button
                 type="button"
                 class="scroll-btn"
-                aria-label="Próxima oferta"
+                aria-label="Rolar ofertas para a direita"
                 (click)="rolarOfertasEmbla('next')"
               >
                 &#10095;
@@ -199,7 +235,6 @@
                   >
                     <div class="card-image-box">
                       <img
-                        class="embla__slide__img"
                         [src]="game.horizontal"
                         [alt]="game.title"
                         loading="lazy"
@@ -214,16 +249,7 @@
                         type="button"
                         class="quick-add-btn"
                         [class.added]="adicionadoRecentemente.has(game.id)"
-                        [attr.aria-label]="
-                          adicionadoRecentemente.has(game.id)
-                            ? 'Adicionado ao carrinho: ' + game.title
-                            : 'Adicionar ao carrinho: ' + game.title
-                        "
-                        [title]="
-                          adicionadoRecentemente.has(game.id)
-                            ? 'Adicionado ao carrinho!'
-                            : 'Adicionar ao carrinho'
-                        "
+                        [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
                         (click)="adicionarRapido($event, game)"
                       >
                         {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
@@ -248,16 +274,16 @@
             </div>
           </div>
 
-          @if (ofertasSnaps.length > 1) {
-            <div class="embla__dots" role="tablist" aria-label="Paginação de ofertas especiais">
-              @for (snapIndex of ofertasSnaps; track snapIndex) {
+          @if (ofertasSnapCount > 1) {
+            <div class="embla__dots" role="tablist" aria-label="Páginas de ofertas especiais">
+              @for (snap of ofertasSnaps; track snap) {
                 <button
                   type="button"
                   class="embla__dot"
-                  [class.embla__dot--selected]="ofertasSelectedIndex === snapIndex"
-                  [attr.aria-label]="'Ir para oferta ' + (snapIndex + 1)"
-                  [attr.aria-selected]="ofertasSelectedIndex === snapIndex"
-                  (click)="irParaOfertaSnap(snapIndex)"
+                  [class.embla__dot--selected]="snap === ofertasSelectedIndex"
+                  [attr.aria-label]="'Ir para grupo de ofertas ' + (snap + 1)"
+                  [attr.aria-selected]="snap === ofertasSelectedIndex"
+                  (click)="irParaOfertaSnap(snap)"
                 ></button>
               }
             </div>
@@ -266,107 +292,107 @@
       </section>
     }
 
-    <!-- =====================================================================
-4. VITRINE COM ABAS INTERATIVAS (FILTRO INSTANTÂNEO)
-         ===================================================================== -->
-    <section class="tabs-showcase-section">
-      <div class="tabs-header">
-        <div class="tabs-pills" role="tablist" aria-label="Filtrar vitrine">
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            [class.active]="abaAtiva === 'alta'"
-            [attr.aria-selected]="abaAtiva === 'alta'"
-            (click)="selecionarAba('alta')"
-          >
-            🚀 Em Alta
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            [class.active]="abaAtiva === 'descontos'"
-            [attr.aria-selected]="abaAtiva === 'descontos'"
-            (click)="selecionarAba('descontos')"
-          >
-            🏷️ Maiores Descontos
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            [class.active]="abaAtiva === 'acessiveis'"
-            [attr.aria-selected]="abaAtiva === 'acessiveis'"
-            (click)="selecionarAba('acessiveis')"
-          >
-            💸 Até R$ 60
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="tab-pill"
-            [class.active]="abaAtiva === 'gratis'"
-            [attr.aria-selected]="abaAtiva === 'gratis'"
-            (click)="selecionarAba('gratis')"
-          >
-            🎁 Gratuitos & Econômicos
-          </button>
+    <!-- 4. VITRINE COM ABAS INTERATIVAS -->
+    @if (jogosAbaAtual.length > 0) {
+      <section class="tabs-showcase-section" aria-label="Vitrine por categoria de destaque">
+        <div class="tabs-header">
+          <div class="section-title-group">
+            <h2>⚡ Vitrine em Destaque</h2>
+            <span class="section-subtitle">Troque a aba para explorar por estilo de oferta</span>
+          </div>
+
+          <div class="tabs-pills" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              [class.active]="abaAtiva === 'alta'"
+              [attr.aria-selected]="abaAtiva === 'alta'"
+              (click)="selecionarAba('alta')"
+            >
+              Em Alta
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              [class.active]="abaAtiva === 'descontos'"
+              [attr.aria-selected]="abaAtiva === 'descontos'"
+              (click)="selecionarAba('descontos')"
+            >
+              Maiores Descontos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              [class.active]="abaAtiva === 'acessiveis'"
+              [attr.aria-selected]="abaAtiva === 'acessiveis'"
+              (click)="selecionarAba('acessiveis')"
+            >
+              Até R$ 60
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="tab-pill"
+              [class.active]="abaAtiva === 'gratis'"
+              [attr.aria-selected]="abaAtiva === 'gratis'"
+              (click)="selecionarAba('gratis')"
+            >
+              Free-to-Play &amp; Menor Preço
+            </button>
+          </div>
         </div>
 
-        <a class="ver-todos-btn" routerLink="/jogos">Explorar catálogo</a>
-      </div>
-
-      <div class="tabs-grid">
-        @for (game of jogosAbaAtual; track game.id) {
-          <a
-            class="game-card grid-card"
-            [routerLink]="['/produto', game.slug]"
-            (click)="aoClicarNoJogo(game)"
-          >
-            <div class="card-image-box">
-              <img
-                [src]="game.horizontal"
-                [alt]="game.title"
-                loading="lazy"
-                decoding="async"
-                (error)="imagemCardFalhou($event, game)"
-              />
-              @if (game.discount) {
-                <span class="card-discount">{{ game.discount }}</span>
-              }
-              <span class="card-hover-pill">⚡ Entrega Imediata</span>
-              <button
-                type="button"
-                class="quick-add-btn"
-                [class.added]="adicionadoRecentemente.has(game.id)"
-                [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
-                (click)="adicionarRapido($event, game)"
-              >
-                {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
-              </button>
-            </div>
-            <div class="card-info">
-              <h3 class="card-title" [title]="game.title">{{ game.title }}</h3>
-              <span class="card-publisher">{{ game.subtitle }}</span>
-              <div class="card-footer">
-                <div class="card-price-box">
-                  @if (game.originalPrice) {
-                    <span class="card-old-price">{{ game.originalPrice }}</span>
-                  }
-                  <span class="card-promo-price">{{ game.promoPrice }}</span>
-                </div>
-                <span class="platform-tag">STEAM</span>
+        <div class="tabs-grid">
+          @for (game of jogosAbaAtual; track game.id) {
+            <a
+              class="game-card grid-card"
+              [routerLink]="['/produto', game.slug]"
+              (click)="aoClicarNoJogo(game)"
+            >
+              <div class="card-image-box">
+                <img
+                  [src]="game.horizontal"
+                  [alt]="game.title"
+                  loading="lazy"
+                  decoding="async"
+                  (error)="imagemCardFalhou($event, game)"
+                />
+                @if (game.discount) {
+                  <span class="card-discount">{{ game.discount }}</span>
+                }
+                <button
+                  type="button"
+                  class="quick-add-btn"
+                  [class.added]="adicionadoRecentemente.has(game.id)"
+                  [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
+                  (click)="adicionarRapido($event, game)"
+                >
+                  {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
+                </button>
               </div>
-            </div>
-          </a>
-        }
-      </div>
-    </section>
+              <div class="card-info">
+                <h3 class="card-title" [title]="game.title">{{ game.title }}</h3>
+                <span class="card-publisher">{{ game.subtitle }}</span>
+                <div class="card-footer">
+                  <div class="card-price-box">
+                    @if (game.originalPrice) {
+                      <span class="card-old-price">{{ game.originalPrice }}</span>
+                    }
+                    <span class="card-promo-price">{{ game.promoPrice }}</span>
+                  </div>
+                  <span class="platform-tag">STEAM</span>
+                </div>
+              </div>
+            </a>
+          }
+        </div>
+      </section>
+    }
 
-    <!-- =====================================================================
-5. RECOMENDADOS PARA VOCÊ (CARROSSEL SWIPER COVERFLOW 3D)
-         ===================================================================== -->
+    <!-- 5. RECOMENDADOS PARA VOCÊ (SWIPER COVERFLOW 3D + BOTÕES) -->
     @if (recommendedGames.length > 0) {
       <section class="carousel-section">
         <div class="section-header">
@@ -390,76 +416,94 @@
                 Mais de {{ generoRecomendado }}
               </a>
             }
+            <div class="carousel-nav">
+              <button
+                #recommendedPrevBtn
+                type="button"
+                class="scroll-btn"
+                aria-label="Recomendado anterior"
+              >
+                &#10094;
+              </button>
+              <button
+                #recommendedNextBtn
+                type="button"
+                class="scroll-btn"
+                aria-label="Próximo recomendado"
+              >
+                &#10095;
+              </button>
+            </div>
           </div>
         </div>
 
-        <div #recommendedSwiper class="swiper recommended-swiper">
-          <div class="swiper-wrapper">
-            @for (game of recommendedGames; track game.id) {
-              <div class="swiper-slide recommended-slide">
-                <a
-                  class="game-card swiper-game-card"
-                  [routerLink]="['/produto', game.slug]"
-                  (click)="aoClicarNoJogo(game)"
-                >
-                  <div class="card-image-box">
-                    <img
-                      [src]="game.horizontal"
-                      [alt]="game.title"
-                      loading="lazy"
-                      decoding="async"
-                      (error)="imagemCardFalhou($event, game)"
-                    />
-                    @if (game.discount) {
-                      <span class="card-discount">{{ game.discount }}</span>
-                    }
-                    <span class="card-hover-pill">⚡ Entrega Imediata</span>
-                    <button
-                      type="button"
-                      class="quick-add-btn"
-                      [class.added]="adicionadoRecentemente.has(game.id)"
-                      [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
-                      (click)="adicionarRapido($event, game)"
-                    >
-                      {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
-                    </button>
-                  </div>
-                  <div class="card-info">
-                    <h3 class="card-title" [title]="game.title">{{ game.title }}</h3>
-                    <span class="card-publisher">{{ game.subtitle }}</span>
-                    <div class="card-footer">
-                      <div class="card-price-box">
-                        @if (game.originalPrice) {
-                          <span class="card-old-price">{{ game.originalPrice }}</span>
-                        }
-                        <span class="card-promo-price">{{ game.promoPrice }}</span>
-                      </div>
-                      <span class="platform-tag">STEAM</span>
+        <div class="recommended-wrapper">
+          <div #recommendedSwiper class="swiper recommended-swiper">
+            <div class="swiper-wrapper">
+              @for (game of recommendedGames; track game.id) {
+                <div class="swiper-slide recommended-slide">
+                  <a
+                    class="game-card swiper-game-card"
+                    [routerLink]="['/produto', game.slug]"
+                    (click)="aoClicarNoJogo(game)"
+                  >
+                    <div class="card-image-box">
+                      <img
+                        [src]="game.horizontal"
+                        [alt]="game.title"
+                        loading="lazy"
+                        decoding="async"
+                        (error)="imagemCardFalhou($event, game)"
+                      />
+                      @if (game.discount) {
+                        <span class="card-discount">{{ game.discount }}</span>
+                      }
+                      <span class="card-hover-pill">⚡ Entrega Imediata</span>
+                      <button
+                        type="button"
+                        class="quick-add-btn"
+                        [class.added]="adicionadoRecentemente.has(game.id)"
+                        [attr.aria-label]="'Adicionar ao carrinho: ' + game.title"
+                        (click)="adicionarRapido($event, game)"
+                      >
+                        {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
+                      </button>
                     </div>
-                  </div>
-                </a>
-              </div>
-            }
+                    <div class="card-info">
+                      <h3 class="card-title" [title]="game.title">{{ game.title }}</h3>
+                      <span class="card-publisher">{{ game.subtitle }}</span>
+                      <div class="card-footer">
+                        <div class="card-price-box">
+                          @if (game.originalPrice) {
+                            <span class="card-old-price">{{ game.originalPrice }}</span>
+                          }
+                          <span class="card-promo-price">{{ game.promoPrice }}</span>
+                        </div>
+                        <span class="platform-tag">STEAM</span>
+                      </div>
+                    </div>
+                  </a>
+                </div>
+              }
+            </div>
+            <div class="swiper-pagination recommended-pagination"></div>
           </div>
-          <div class="swiper-pagination recommended-pagination"></div>
         </div>
       </section>
     }
 
-    <!-- =====================================================================
-6. OFERTAS RELÂMPAGO (COM CONTADOR REGRESSIVO)
-         ===================================================================== -->
+    <!-- 6. OFERTAS RELÂMPAGO COM CONTADOR REGRESSIVO -->
     @if (flashDeals.length > 0) {
-      <section class="flash-section">
+      <section class="flash-section" aria-label="Ofertas relâmpago">
         <div class="flash-box">
           <div class="flash-header">
             <div class="flash-title-area">
-              <span class="flash-pill">⚡ TEMPO LIMITADO</span>
-              <h2>Ofertas Relâmpago do Dia</h2>
+              <span class="flash-pill">POR TEMPO LIMITADO</span>
+              <h2>⏱️ Ofertas Relâmpago do Dia</h2>
             </div>
 
-            <div class="countdown-box" aria-label="Tempo restante das ofertas">
-              <span class="countdown-label">Termina em:</span>
+            <div class="countdown-box" aria-live="off">
+              <span class="countdown-label">Encerra em:</span>
               <div class="countdown-digits">
                 <span class="digit">{{ tempoRestante.horas }}</span>
                 <span class="sep">:</span>
@@ -482,6 +526,7 @@
                     [src]="game.horizontal"
                     [alt]="game.title"
                     loading="lazy"
+                    decoding="async"
                     (error)="imagemCardFalhou($event, game)"
                   />
                   @if (game.discount) {
@@ -504,7 +549,7 @@
                       [class.added]="adicionadoRecentemente.has(game.id)"
                       (click)="adicionarRapido($event, game)"
                     >
-                      {{ adicionadoRecentemente.has(game.id) ? 'Adicionado ✓' : '+ Carrinho' }}
+                      {{ adicionadoRecentemente.has(game.id) ? 'No carrinho ✓' : '+ Carrinho' }}
                     </button>
                   </div>
                 </div>
@@ -515,14 +560,15 @@
       </section>
     }
 
-    <!-- =====================================================================
-7. EXPLORE POR GÊNERO (ROTA /jogos?busca=...)
-         ===================================================================== -->
-    <section class="categories-section">
+    <!-- 7. EXPLORE POR GÊNERO -->
+    <section class="categories-section" aria-label="Categorias de jogos">
       <div class="section-header">
         <div class="section-title-group">
           <h2>🎮 Explore por Gênero</h2>
-          <span class="section-subtitle">Encontre sua próxima aventura pelo estilo de jogo</span>
+          <span class="section-subtitle">Encontre o próximo jogo do seu estilo</span>
+        </div>
+        <div class="section-actions">
+          <a class="ver-todos-btn" routerLink="/jogos">Catálogo completo</a>
         </div>
       </div>
 
@@ -534,40 +580,36 @@
             routerLink="/jogos"
             [queryParams]="{ busca: cat.busca }"
           >
-            <span class="category-icon">{{ cat.icone }}</span>
+            <span class="category-icon" aria-hidden="true">{{ cat.icone }}</span>
             <div class="category-text">
               <strong>{{ cat.nome }}</strong>
               <span>{{ cat.descricao }}</span>
             </div>
-            <span class="category-arrow">&#10095;</span>
+            <span class="category-arrow" aria-hidden="true">&#10095;</span>
           </a>
         }
       </div>
     </section>
 
-    <!-- =====================================================================
-8. SPOTLIGHT / ESCOLHA DA EQUIPE
-         ===================================================================== -->
+    <!-- 8. DESTAQUE EDITORIAL / ESCOLHA DA EQUIPE -->
     @if (destaqueEspecial; as spot) {
-      <section class="spotlight-section">
+      <section class="spotlight-section" aria-label="Escolha da equipe">
         <div class="spotlight-card">
           <div class="spotlight-media" (click)="irParaPaginaDoJogo(spot)">
             <img
               [src]="spot.image || spot.horizontal"
               [alt]="spot.title"
               loading="lazy"
-              (error)="bannerFalhou(spot.id)"
+              decoding="async"
+              (error)="imagemCardFalhou($event, spot)"
             />
             <span class="spotlight-badge">{{ spot.badge }}</span>
           </div>
 
           <div class="spotlight-body">
-            <span class="spotlight-kicker">RECOMENDAÇÃO CARIBE'S GAMING</span>
+            <span class="spotlight-kicker">RECOMENDAÇÃO ESPECIAL</span>
             <h2 (click)="irParaPaginaDoJogo(spot)">{{ spot.title }}</h2>
-            <p class="spotlight-desc">
-              {{ spot.subtitle }} — Ativação oficial garantida na Steam com entrega digital imediata
-              direto na sua conta.
-            </p>
+            <p class="spotlight-desc">{{ spot.subtitle }}</p>
 
             <div class="spotlight-footer">
               <div class="spotlight-prices">
@@ -583,16 +625,10 @@
               </div>
 
               <div class="spotlight-actions">
+                <a class="ver-todos-btn" [routerLink]="['/produto', spot.slug]">Ver detalhes</a>
                 <button type="button" class="buy-btn" (click)="comprarAgora(spot)">
-                  COMPRAR AGORA
+                  Comprar Agora
                 </button>
-                <a
-                  class="ver-todos-btn"
-                  [routerLink]="['/produto', spot.slug]"
-                  (click)="aoClicarNoJogo(spot)"
-                >
-                  Ver detalhes
-                </a>
               </div>
             </div>
           </div>
@@ -600,39 +636,40 @@
       </section>
     }
 
-    <!-- =====================================================================
-9. TOP 5 MAIS POPULARES (RANKING NUMERADO)
-         ===================================================================== -->
+    <!-- 9. TOP 5 MAIS PROCURADOS -->
     @if (topRankingGames.length > 0) {
-      <section class="ranking-section">
+      <section class="ranking-section" aria-label="Top 5 mais procurados">
         <div class="section-header">
           <div class="section-title-group">
             <h2>🏆 Top 5 da Semana</h2>
-            <span class="section-subtitle">Os títulos mais procurados pelos jogadores</span>
+            <span class="section-subtitle">Os títulos em destaque que a galera mais acompanha</span>
           </div>
-          <a class="ver-todos-btn" routerLink="/jogos">Ver ranking completo</a>
+          <div class="section-actions">
+            <a class="ver-todos-btn" routerLink="/jogos">Ver ranking completo</a>
+          </div>
         </div>
 
         <div class="ranking-list">
-          @for (game of topRankingGames; track game.id; let i = $index) {
+          @for (game of topRankingGames; track game.id; let idx = $index) {
             <a
               class="ranking-item"
               [routerLink]="['/produto', game.slug]"
               (click)="aoClicarNoJogo(game)"
             >
-              <span class="ranking-number" [class.top-three]="i < 3">0{{ i + 1 }}</span>
+              <span class="ranking-number" [class.top-three]="idx < 3"> #{{ idx + 1 }} </span>
 
               <div class="ranking-thumb">
                 <img
                   [src]="game.horizontal"
                   [alt]="game.title"
                   loading="lazy"
+                  decoding="async"
                   (error)="imagemCardFalhou($event, game)"
                 />
               </div>
 
               <div class="ranking-info">
-                <h3 [title]="game.title">{{ game.title }}</h3>
+                <h3>{{ game.title }}</h3>
                 <span>{{ game.subtitle }}</span>
               </div>
 
@@ -654,7 +691,7 @@
                 [class.added]="adicionadoRecentemente.has(game.id)"
                 (click)="adicionarRapido($event, game)"
               >
-                {{ adicionadoRecentemente.has(game.id) ? '✓' : '+ Carrinho' }}
+                {{ adicionadoRecentemente.has(game.id) ? 'Adicionado ✓' : '+ Carrinho' }}
               </button>
             </a>
           }
@@ -662,15 +699,15 @@
       </section>
     }
 
-    <!-- =====================================================================
-10. VISTOS RECENTEMENTE (SWIPER EFFECT CARDS)
-         ===================================================================== -->
+    <!-- 10. VISTOS RECENTEMENTE (SWIPER EFFECT CARDS) -->
     @if (recentlyViewedGames.length > 0) {
-      <section class="recent-section">
+      <section class="recent-section" aria-label="Vistos recentemente">
         <div class="section-header">
           <div class="section-title-group">
             <h2>🕒 Vistos Recentemente</h2>
-            <span class="section-subtitle">Arraste os cards para rever seus últimos jogos</span>
+            <span class="section-subtitle"
+              >Arraste as cartas para revisitar os jogos que você abriu</span
+            >
           </div>
         </div>
 
@@ -679,17 +716,19 @@
             <div class="swiper-wrapper">
               @for (game of recentlyViewedGames; track game.id) {
                 <div class="swiper-slide recent-deck-slide">
-                  <a class="recent-deck-card" [routerLink]="['/produto', game.slug]">
+                  <a
+                    class="recent-deck-card"
+                    [routerLink]="['/produto', game.slug]"
+                    (click)="aoClicarNoJogo(game)"
+                  >
                     <img
                       [src]="game.capa || game.horizontal"
                       [alt]="game.title"
                       loading="lazy"
+                      decoding="async"
                       (error)="imagemCardFalhou($event, game)"
                     />
                     <div class="recent-deck-overlay">
-                      @if (game.discount) {
-                        <span class="card-discount">{{ game.discount }}</span>
-                      }
                       <button
                         type="button"
                         class="quick-add-btn visible-btn"
@@ -699,9 +738,10 @@
                       >
                         {{ adicionadoRecentemente.has(game.id) ? '✓' : '+' }}
                       </button>
+
                       <div class="recent-deck-info">
                         <span class="recent-deck-genre">{{ game.subtitle }}</span>
-                        <strong [title]="game.title">{{ game.title }}</strong>
+                        <strong>{{ game.title }}</strong>
                         <span class="recent-deck-price">{{ game.promoPrice }}</span>
                       </div>
                     </div>
@@ -714,36 +754,37 @@
       </section>
     }
 
-    <!-- =====================================================================
-11. BANNER DE CHAMADA FINAL (CTA CATÁLOGO COMPLETO)
-         ===================================================================== -->
-    <section class="cta-banner">
+    <!-- 11. BANNER DE CHAMADA FINAL (CTA) -->
+    <section class="cta-banner" aria-label="Explorar catálogo completo">
       <div class="cta-content">
-        <span class="cta-tag">CATÁLOGO COMPLETO</span>
-        <h2>Procurando um título específico?</h2>
+        <span class="cta-tag">CARIBE'S GAMING</span>
+        <h2>Pronto para o seu próximo jogo?</h2>
         <p>
-          Explore dezenas de jogos para PC com ativação imediata, filtros por gênero e os melhores
-          preços da Caribe's Gaming.
+          Explore todo o catálogo com filtros por gênero, preço e promoções com ativação digital
+          rápida.
         </p>
       </div>
-      <a class="cta-btn" routerLink="/jogos">VER TODOS OS JOGOS</a>
+      <a class="cta-btn" routerLink="/jogos">Explorar todo o catálogo</a>
     </section>
-  }
 
-  <!-- =====================================================================
-       TOAST FLUTUANTE DE FEEDBACK DO CARRINHO
-       ===================================================================== -->
-  @if (toastJogo; as item) {
-    <div class="cart-toast" role="status" aria-live="polite">
-      <img [src]="item.horizontal" [alt]="item.title" />
-      <div class="toast-body">
-        <span class="toast-kicker">✓ Adicionado ao carrinho</span>
-        <strong>{{ item.title }}</strong>
+    <!-- TOAST FLUTUANTE AO ADICIONAR NO CARRINHO -->
+    @if (toastJogo; as item) {
+      <div class="cart-toast" role="status" aria-live="polite">
+        <img [src]="item.horizontal" [alt]="item.title" (error)="imagemCardFalhou($event, item)" />
+        <div class="toast-body">
+          <span class="toast-kicker">Adicionado ao carrinho</span>
+          <strong>{{ item.title }}</strong>
+        </div>
+        <a class="toast-link" routerLink="/carrinho">Ver carrinho</a>
+        <button
+          type="button"
+          class="toast-close"
+          aria-label="Fechar notificação"
+          (click)="fecharToast()"
+        >
+          &times;
+        </button>
       </div>
-      <a class="toast-link" routerLink="/carrinho">Ver carrinho</a>
-      <button type="button" class="toast-close" aria-label="Fechar aviso" (click)="fecharToast()">
-        ×
-      </button>
-    </div>
+    }
   }
 </main>

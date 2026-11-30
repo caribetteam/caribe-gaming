@@ -1,9 +1,8 @@
 @import 'swiper/css';
-@import 'swiper/css/effect-fade';
 @import 'swiper/css/effect-coverflow';
 @import 'swiper/css/effect-cards';
-@import 'swiper/css/navigation';
 @import 'swiper/css/pagination';
+@import 'swiper/css/navigation';
 
 .main-container {
   width: 100%;
@@ -14,7 +13,7 @@
 }
 
 /* ==========================================================================
-   HERO BANNER PRINCIPAL (SWIPER EFFECT FADE)
+   HERO BANNER PRINCIPAL (SWIPER HORIZONTAL + VERTICAL, COM BOLINHAS E SETAS)
    ========================================================================== */
 .hero-banner {
   position: relative;
@@ -24,95 +23,51 @@
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
-.hero-swiper {
-  width: 100%;
-  height: 100%;
-}
-
-.hero-swiper-slide {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  background-position: center;
-  background-size: cover;
-}
-
+.hero-swiper,
+.hero-swiper-slide,
+.hero-swiper-v,
+.hero-v-slide,
 .hero-slide {
-  position: absolute;
-  inset: 0;
   width: 100%;
   height: 100%;
+  position: relative;
+}
+
+.hero-slide,
+.hero-v-slide {
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
   cursor: pointer;
 }
 
 .hero-image {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center top;
+  object-position: center 20%;
 }
 
 .hero-overlay {
   position: absolute;
   inset: 0;
+  z-index: 2;
   background:
     linear-gradient(180deg, rgba(15, 23, 42, 0.2) 0%, rgba(15, 23, 42, 0.96) 92%),
     linear-gradient(90deg, rgba(15, 23, 42, 0.88) 0%, rgba(15, 23, 42, 0.35) 60%, transparent 100%);
 }
 
-.hero-swiper-prev,
-.hero-swiper-next {
-  z-index: 15;
-  background: rgba(52, 100, 152, 0.75);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  backdrop-filter: blur(4px);
-  transition: all 0.2s ease;
-  --swiper-navigation-size: 16px;
-}
-
-.hero-swiper-prev:hover,
-.hero-swiper-next:hover {
-  background: #3bafd4;
-  transform: scale(1.08);
-}
-
-.hero-swiper-prev {
-  left: 0.9rem;
-}
-
-.hero-swiper-next {
-  right: 0.9rem;
-}
-
-.hero-swiper-pagination {
-  bottom: 0.85rem !important;
-  z-index: 15;
-}
-
-.hero-swiper-pagination .swiper-pagination-bullet {
-  background: rgba(255, 255, 255, 0.55);
-  opacity: 1;
-  transition: all 0.25s ease;
-}
-
-.hero-swiper-pagination .swiper-pagination-bullet-active {
-  background: #3bafd4;
-  width: 22px;
-  border-radius: 999px;
-}
-
 .hero-content {
   position: relative;
   z-index: 5;
+  width: 100%;
   max-width: 1280px;
-  height: 100%;
   margin: 0 auto;
-  padding: 1.5rem 3.5rem 2.5rem 3.5rem;
+  padding: 1.5rem 3.5rem 2.75rem 3.5rem;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -196,6 +151,139 @@
   line-height: 1;
 }
 
+/* Setas de navegação do banner */
+.hero-arrow {
+  position: absolute;
+  z-index: 25;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.hero-arrow:hover {
+  background: #3bafd4;
+  border-color: #ffffff;
+  color: #0f172a;
+}
+
+.hero-arrow--prev,
+.hero-arrow--next {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.hero-arrow--prev {
+  left: 1.25rem;
+}
+
+.hero-arrow--next {
+  right: 1.25rem;
+}
+
+.hero-arrow--prev:hover,
+.hero-arrow--next:hover {
+  transform: translateY(-50%) scale(1.06);
+}
+
+/* Botões verticais do banner aprimorados */
+.hero-arrow--v-prev,
+.hero-arrow--v-next {
+  left: 50%;
+  transform: translateX(-50%);
+  width: 44px;
+  height: 30px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(59, 175, 212, 0.45);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.hero-arrow--v-prev {
+  top: 0.85rem;
+}
+
+.hero-arrow--v-next {
+  bottom: 2.35rem;
+}
+
+.hero-arrow--v-prev:hover,
+.hero-arrow--v-next:hover {
+  background: #3bafd4;
+  border-color: #ffffff;
+  color: #0f172a;
+  transform: translateX(-50%) scale(1.06);
+}
+
+.hero-arrow:focus-visible,
+.scroll-btn:focus-visible {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
+}
+
+.hero-h-pagination {
+  bottom: 12px !important;
+  left: 0 !important;
+  width: 100% !important;
+  z-index: 30 !important;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.hero-h-pagination .swiper-pagination-bullet {
+  width: 9px;
+  height: 9px;
+  margin: 0 5px !important;
+  background: rgba(255, 255, 255, 0.55);
+  opacity: 1;
+  border-radius: 50%;
+}
+
+.hero-h-pagination .swiper-pagination-bullet-active {
+  background: #007aff;
+  opacity: 1;
+}
+
+.hero-v-pagination {
+  right: 14px !important;
+  left: auto !important;
+  top: 50% !important;
+  bottom: auto !important;
+  transform: translateY(-50%);
+  z-index: 30 !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.hero-v-pagination .swiper-pagination-bullet {
+  width: 9px;
+  height: 9px;
+  margin: 5px 0 !important;
+  background: rgba(255, 255, 255, 0.55);
+  opacity: 1;
+  border-radius: 50%;
+}
+
+.hero-v-pagination .swiper-pagination-bullet-active {
+  background: #007aff;
+  opacity: 1;
+}
+
 .buy-btn {
   background: linear-gradient(135deg, #476a9b 0%, #346498 100%);
   color: #ffffff;
@@ -213,107 +301,6 @@
 .buy-btn:hover {
   background: #3bafd4;
   box-shadow: 0 4px 15px rgba(59, 175, 212, 0.4);
-}
-
-/* ==========================================================================
-   INDICADORES LATERAIS DO BANNER
-   ========================================================================== */
-.hero-indicators-overlay {
-  position: absolute;
-  inset: 0;
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 1.5rem 3.5rem 2.5rem 3.5rem;
-  display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
-  pointer-events: none;
-  z-index: 12;
-  box-sizing: border-box;
-}
-
-.hero-indicators {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.55rem;
-  flex-shrink: 0;
-  pointer-events: auto;
-}
-
-.indicator-btn {
-  position: relative;
-  overflow: hidden;
-  background: rgba(15, 23, 42, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #cbd5e1;
-  padding: 0.4rem 0.65rem;
-  min-height: 36px;
-  width: 44px;
-  border-radius: 7px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  backdrop-filter: blur(6px);
-  transition:
-    width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    background 0.25s ease,
-    border-color 0.25s ease,
-    box-shadow 0.25s ease;
-  box-sizing: border-box;
-}
-
-.indicator-btn:hover:not(.active) {
-  background: rgba(52, 100, 152, 0.65);
-  border-color: rgba(59, 175, 212, 0.6);
-  color: #ffffff;
-}
-
-.indicator-num {
-  font-size: 0.78rem;
-  line-height: 1;
-  font-weight: 800;
-  flex-shrink: 0;
-  letter-spacing: 0.5px;
-  transition: opacity 0.15s ease;
-}
-
-.indicator-title {
-  font-size: 0.82rem;
-  line-height: 1.2;
-  font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 0;
-  opacity: 0;
-  transition:
-    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease;
-}
-
-.indicator-btn.active {
-  width: 215px;
-  justify-content: center;
-  padding: 0.48rem 0.9rem;
-  background: linear-gradient(135deg, #254b7a 0%, #162e4d 100%);
-  border-color: #3bafd4;
-  color: #ffffff;
-  transform: translateY(-4px);
-  box-shadow:
-    0 8px 18px rgba(0, 0, 0, 0.45),
-    0 0 12px rgba(59, 175, 212, 0.25);
-}
-
-.indicator-btn.active .indicator-num {
-  display: none;
-}
-
-.indicator-btn.active .indicator-title {
-  max-width: 100%;
-  opacity: 1;
 }
 
 /* ==========================================================================
@@ -743,6 +730,10 @@
 /* ==========================================================================
    SWIPER COVERFLOW 3D (RECOMENDADOS PARA VOCÊ)
    ========================================================================== */
+.recommended-wrapper {
+  position: relative;
+}
+
 .recommended-swiper {
   width: 100%;
   padding-top: 1.25rem;
@@ -1609,8 +1600,7 @@
     height: clamp(500px, 60vh, 580px);
   }
 
-  .hero-content,
-  .hero-indicators-overlay {
+  .hero-content {
     padding: 2rem 2.5rem 2.5rem 2.5rem;
   }
 
@@ -1664,13 +1654,11 @@
 
   .hero-swiper {
     width: 100%;
-    height: auto;
-    min-height: 0;
+    height: 360px;
   }
 
   .hero-swiper-slide {
-    height: auto;
-    min-height: 360px;
+    height: 360px;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
@@ -1690,51 +1678,37 @@
     max-width: 100%;
   }
 
+  .hero-arrow {
+    width: 36px;
+    height: 36px;
+    font-size: 0.85rem;
+  }
+
+  .hero-arrow--prev {
+    left: 0.6rem;
+  }
+
+  .hero-arrow--next {
+    right: 0.6rem;
+  }
+
+  .hero-arrow--v-prev,
+  .hero-arrow--v-next {
+    width: 38px;
+    height: 26px;
+    font-size: 0.68rem;
+  }
+
+  .hero-arrow--v-next {
+    bottom: 2.1rem;
+  }
+
   .buy-btn {
     width: 100%;
     padding: 0.7rem 1rem;
     font-size: 0.85rem;
     margin-top: 0.4rem;
     text-align: center;
-  }
-
-  .hero-indicators-overlay {
-    position: static;
-    width: 100%;
-    max-width: 100%;
-    padding: 0.75rem 1rem 1rem 1rem;
-    background: #0f172a;
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
-    pointer-events: auto;
-  }
-
-  .hero-indicators {
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    gap: 0.45rem;
-  }
-
-  .indicator-btn {
-    width: 44px;
-    flex-shrink: 0;
-  }
-
-  .indicator-btn.active {
-    width: auto;
-    flex: 1;
-    min-width: 0;
-    transform: translateY(-2px);
-  }
-
-  .indicator-btn.active .indicator-title {
-    max-width: 100%;
-  }
-
-  .hero-swiper-prev,
-  .hero-swiper-next {
-    display: none;
   }
 
   .trust-strip {

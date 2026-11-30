@@ -8,6 +8,7 @@ import {
   PLATFORM_ID,
   ViewChild,
   ElementRef,
+  ViewEncapsulation,
 } from '@angular/core';
 import { slugDoAppid } from '../../core/utils/slug';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
@@ -21,14 +22,7 @@ import { JogoCard } from '../../core/models/jogo';
 import { LoaderBarco } from '../../features/produtos/carregamento/cacrregamento-barco';
 
 import Swiper from 'swiper';
-import {
-  EffectFade,
-  EffectCoverflow,
-  EffectCards,
-  Navigation,
-  Pagination,
-  Autoplay,
-} from 'swiper/modules';
+import { EffectCoverflow, EffectCards, Pagination, Navigation, Autoplay } from 'swiper/modules';
 import EmblaCarousel, { EmblaCarouselType } from 'embla-carousel';
 
 interface GameItem {
@@ -66,7 +60,13 @@ interface CategoriaCard {
 
 type AbaVitrine = 'alta' | 'descontos' | 'acessiveis' | 'gratis';
 
-const BADGES_DESTAQUE = ['OFERTA DO DIA', 'DESTAQUE DA SEMANA', 'EM PROMOÇÃO'];
+const BADGES_DESTAQUE = [
+  'OFERTA DO DIA',
+  'DESTAQUE DA SEMANA',
+  'EM PROMOÇÃO',
+  'SUPER DESCONTO',
+  'IMPERDÍVEL',
+];
 const STORAGE_VISTOS = 'caribes_vistos_recentemente';
 const STORAGE_GENEROS = 'caribes_generos_interesse';
 
@@ -82,6 +82,7 @@ const horizontalSteam = (appid: number) =>
   imports: [CommonModule, RouterLink, Header, LoaderBarco],
   templateUrl: './home.html',
   styleUrl: './home.css',
+  encapsulation: ViewEncapsulation.None,
 })
 export class Home implements OnInit, OnDestroy {
   private carrinhoFacade = inject(CarrinhoFacade);
@@ -92,11 +93,19 @@ export class Home implements OnInit, OnDestroy {
   private platformId = inject(PLATFORM_ID);
 
   @ViewChild('heroSwiper') heroSwiperRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('heroVerticalSwiper') heroVerticalSwiperRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('heroPrevBtn') heroPrevRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('heroNextBtn') heroNextRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('heroVPrevBtn') heroVPrevRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('heroVNextBtn') heroVNextRef?: ElementRef<HTMLButtonElement>;
   @ViewChild('offersEmbla') offersEmblaRef?: ElementRef<HTMLDivElement>;
   @ViewChild('recommendedSwiper') recommendedSwiperRef?: ElementRef<HTMLDivElement>;
+  @ViewChild('recommendedPrevBtn') recommendedPrevRef?: ElementRef<HTMLButtonElement>;
+  @ViewChild('recommendedNextBtn') recommendedNextRef?: ElementRef<HTMLButtonElement>;
   @ViewChild('recentSwiper') recentSwiperRef?: ElementRef<HTMLDivElement>;
 
   private swiperHero?: Swiper;
+  private swiperHeroVertical?: Swiper;
   private emblaOfertas?: EmblaCarouselType;
   private swiperRecomendados?: Swiper;
   private swiperRecentes?: Swiper;
@@ -116,6 +125,7 @@ export class Home implements OnInit, OnDestroy {
   toastJogo: GameItem | null = null;
 
   heroGames: GameItem[] = [];
+  verticalHeroGames: GameItem[] = [];
   offerGames: GameItem[] = [];
   flashDeals: GameItem[] = [];
   destaqueEspecial: GameItem | undefined;
@@ -223,27 +233,24 @@ export class Home implements OnInit, OnDestroy {
     this.feedbackTimers.clear();
 
     this.swiperHero?.destroy(true, true);
+    this.swiperHeroVertical?.destroy(true, true);
     this.emblaOfertas?.destroy();
     this.swiperRecomendados?.destroy(true, true);
     this.swiperRecentes?.destroy(true, true);
   }
 
-  // --- INICIALIZAÇÃO DOS CARROSSÉIS ---
   private inicializarCarrosseis(): void {
     if (!isPlatformBrowser(this.platformId)) return;
 
-    // 1. Hero Banner (Swiper Effect Fade)
+    // 1. Hero Banner (Swiper horizontal + vertical aninhado, com setas e bolinhas)
     if (this.heroSwiperRef?.nativeElement && this.heroGames.length > 0) {
       const indiceAtual = Math.min(this.activeHeroIndex, this.heroGames.length - 1);
       this.swiperHero?.destroy(true, true);
+      this.swiperHeroVertical?.destroy(true, true);
 
       this.swiperHero = new Swiper(this.heroSwiperRef.nativeElement, {
-        modules: [EffectFade, Navigation, Pagination, Autoplay],
-        spaceBetween: 30,
-        effect: 'fade',
-        fadeEffect: {
-          crossFade: true,
-        },
+        modules: [Pagination, Navigation, Autoplay],
+        spaceBetween: 50,
         loop: this.heroGames.length > 1,
         initialSlide: indiceAtual,
         autoplay: {
@@ -251,13 +258,13 @@ export class Home implements OnInit, OnDestroy {
           disableOnInteraction: false,
           pauseOnMouseEnter: true,
         },
-        navigation: {
-          nextEl: '.hero-swiper-next',
-          prevEl: '.hero-swiper-prev',
-        },
         pagination: {
-          el: '.hero-swiper-pagination',
+          el: '.hero-h-pagination',
           clickable: true,
+        },
+        navigation: {
+          prevEl: this.heroPrevRef?.nativeElement ?? null,
+          nextEl: this.heroNextRef?.nativeElement ?? null,
         },
         on: {
           slideChange: (swiper) => {
@@ -266,18 +273,35 @@ export class Home implements OnInit, OnDestroy {
           },
         },
       });
+
+      if (this.heroVerticalSwiperRef?.nativeElement) {
+        this.swiperHeroVertical = new Swiper(this.heroVerticalSwiperRef.nativeElement, {
+          modules: [Pagination, Navigation],
+          direction: 'vertical',
+          spaceBetween: 50,
+          nested: true,
+          pagination: {
+            el: '.hero-v-pagination',
+            clickable: true,
+          },
+          navigation: {
+            prevEl: this.heroVPrevRef?.nativeElement ?? null,
+            nextEl: this.heroVNextRef?.nativeElement ?? null,
+          },
+        });
+      }
     }
 
     // 2. Ofertas Especiais (Embla Carousel Loop)
     this.inicializarEmblaOfertas();
 
-    // 3. Coverflow 3D (Recomendados para Você)
+    // 3. Coverflow 3D (Recomendados para Você, com setas)
     if (this.recommendedSwiperRef?.nativeElement && this.recommendedGames.length > 0) {
       this.swiperRecomendados?.destroy(true, true);
       const slideInicial = Math.min(2, Math.floor(this.recommendedGames.length / 2));
 
       this.swiperRecomendados = new Swiper(this.recommendedSwiperRef.nativeElement, {
-        modules: [EffectCoverflow, Pagination],
+        modules: [EffectCoverflow, Pagination, Navigation],
         effect: 'coverflow',
         grabCursor: true,
         centeredSlides: true,
@@ -293,6 +317,10 @@ export class Home implements OnInit, OnDestroy {
         pagination: {
           el: '.recommended-pagination',
           clickable: true,
+        },
+        navigation: {
+          prevEl: this.recommendedPrevRef?.nativeElement ?? null,
+          nextEl: this.recommendedNextRef?.nativeElement ?? null,
         },
       });
     }
@@ -350,7 +378,14 @@ export class Home implements OnInit, OnDestroy {
     this.emblaOfertas?.scrollTo(index);
   }
 
-  // --- MONTAGEM DOS DADOS ---
+  selectHero(index: number): void {
+    if (this.swiperHero) {
+      this.swiperHero.slideToLoop(index);
+    }
+    this.activeHeroIndex = index;
+    this.cdr.markForCheck();
+  }
+
   private montarHome(): void {
     const disponiveis = this.catalogo.filter((j) => j.estoque && (j.preco || j.gratis));
     const desconto = (j: JogoCard) => j.preco?.desconto ?? 0;
@@ -361,16 +396,26 @@ export class Home implements OnInit, OnDestroy {
     const semPromocao = disponiveis.filter((j) => desconto(j) === 0);
     const ordem = [...emPromocao, ...semPromocao];
 
-    const destaques = ordem.slice(0, 3);
-    const idsDestaque = new Set(destaques.map((j) => j.id));
+    const destaques = ordem.slice(0, 5);
+    const extrasVerticais = ordem.slice(5, 10);
+    const poolVertical = extrasVerticais.length > 0 ? extrasVerticais : destaques;
+
+    const idsHeroPrimarios = new Set([
+      ...destaques.slice(0, 3).map((j) => j.id),
+      ...poolVertical.map((j) => j.id),
+    ]);
+
     this.heroGames = destaques.map((j, i) => this.paraDestaque(j, i));
+    this.verticalHeroGames = poolVertical.map((j, i) =>
+      this.paraDestaque(j, (i + 1) % BADGES_DESTAQUE.length),
+    );
 
     const baseOfertas = emPromocao.length >= 4 ? emPromocao : ordem;
-    const ofertasDisponiveis = baseOfertas.filter((j) => !idsDestaque.has(j.id));
+    const ofertasDisponiveis = baseOfertas.filter((j) => !idsHeroPrimarios.has(j.id));
     this.offerGames = ofertasDisponiveis.slice(0, 12).map((j) => this.paraItem(j));
     this.flashDeals = ofertasDisponiveis.slice(0, 4).map((j) => this.paraItem(j));
 
-    const candidatoSpotlight = ofertasDisponiveis[4] ?? ordem[3] ?? destaques[0];
+    const candidatoSpotlight = ofertasDisponiveis[4] ?? ordem[10] ?? destaques[0];
     if (candidatoSpotlight) {
       this.destaqueEspecial = {
         ...this.paraItem(candidatoSpotlight),
@@ -379,11 +424,11 @@ export class Home implements OnInit, OnDestroy {
       };
     }
 
-    const poolRanking = disponiveis.filter((j) => !idsDestaque.has(j.id));
+    const poolRanking = disponiveis.filter((j) => !idsHeroPrimarios.has(j.id));
     this.topRankingGames = poolRanking.slice(0, 5).map((j) => this.paraItem(j));
 
     const todosItens = disponiveis.map((j) => this.paraItem(j));
-    this.vitrineAlta = todosItens.filter((j) => !idsDestaque.has(j.id)).slice(0, 10);
+    this.vitrineAlta = todosItens.filter((j) => !idsHeroPrimarios.has(j.id)).slice(0, 10);
     this.vitrineDescontos = [...todosItens]
       .filter((j) => j.discountValue > 0)
       .sort((a, b) => b.discountValue - a.discountValue)
@@ -398,7 +443,7 @@ export class Home implements OnInit, OnDestroy {
       this.vitrineGratis = [...todosItens].sort((a, b) => a.priceValue - b.priceValue).slice(0, 10);
     }
 
-    this.montarPersonalizacao(todosItens, idsDestaque);
+    this.montarPersonalizacao(todosItens, idsHeroPrimarios);
 
     if (this.activeHeroIndex >= this.heroGames.length) this.activeHeroIndex = 0;
 
@@ -408,6 +453,7 @@ export class Home implements OnInit, OnDestroy {
 
     const idsParaDetalhes = [
       ...destaques.map((j) => j.id),
+      ...poolVertical.map((j) => j.id),
       ...(candidatoSpotlight ? [candidatoSpotlight.id] : []),
     ];
     this.carregarDetalhesDestaque(idsParaDetalhes);
@@ -420,6 +466,12 @@ export class Home implements OnInit, OnDestroy {
       const original = mapaCatalogo.get(item.id);
       if (!original) return item;
       return this.paraDestaque(original, indice);
+    });
+
+    this.verticalHeroGames = this.verticalHeroGames.map((item, indice) => {
+      const original = mapaCatalogo.get(item.id);
+      if (!original) return item;
+      return this.paraDestaque(original, (indice + 1) % BADGES_DESTAQUE.length);
     });
 
     if (this.destaqueEspecial) {
@@ -693,13 +745,5 @@ export class Home implements OnInit, OnDestroy {
 
   fecharToast(): void {
     this.toastJogo = null;
-  }
-
-  selectHero(index: number) {
-    if (this.swiperHero) {
-      this.swiperHero.slideToLoop(index);
-    }
-    this.activeHeroIndex = index;
-    this.cdr.markForCheck();
   }
 }
