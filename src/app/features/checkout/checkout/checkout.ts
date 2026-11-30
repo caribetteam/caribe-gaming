@@ -13,10 +13,126 @@ import {
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { AuthFacade } from '../../../core/facades/auth.facade';
 import { EmailjsService, PedidoEmail } from '../../../core/services/emailjs.service';
-import {
-  gerarNumeroPedido,
-  gerarChaveDemonstracao,
-} from '../../../core/utils/genereate.core';
+import { MercadoPagoService } from '../../../core/services/mercado-pago.service';
+import { gerarNumeroPedido, gerarChaveDemonstracao } from '../../../core/utils/genereate.core';
+
+type Metodo = 'pix' | 'cartao' | 'boleto' | 'mercado-pago';
+type Etapa = 'dados' | 'pix' | 'boleto';
+
+interface BoletoGerado {
+  linhaDigitavel: string;
+  vencimento: string;
+  barras: { w: number; preta: boolean }[];
+}
+
+interface PedidoConfirmado {
+  numero: string;
+  total: number;
+  metodo: Metodo;
+}
+
+// ---------- utilitários da simulação ----------
+
+function digitosAleatorios(qtd: number): string {
+  let s = '';
+  for (let i = 0; i < qtd; i++) s += Math.floor(Math.random() * 10);
+  return s;
+}
+
+// Validade do cartão: MM/AA e ainda não vencido
+function validadeCartao(controle: AbstractControl): ValidationErrors | null {
+  const valor = String(controle.value ?? '');
+  const m = /^(0[1-9]|1[0-2])\/(\d{2})$/.exec(valor);
+  if (!m) return { formato: true };
+  const mes = Number(m[1]);
+  const ano = 2000 + Number(m[2]);
+  const primeiroDiaDoMesSeguinte = new Date(ano, mes, 1);
+  return primeiroDiaDoMesSeguinte > new Date() ? null : { expirado: true };
+}
+
+// QR Code apenas visual (não é lido por nenhum app): 3 quadrados de canto + pontos
+// gerados a partir do código PIX, para sempre sair igual para o mesmo código.
+function gerarPontosQr(semente: string): { x: number; y: number }[] {
+  const n = 29;
+  let h = 2166136261;
+  for (const c of semente) {
+    h ^= c.charCodeAt(0);
+    h = Math.imul(h, 16777619);
+  }
+  if (h === 0) h = 1;
+  const aleatorio = () => {
+    h ^= h << 13;
+    h ^= h >>> 17;
+    h ^= h << 5;
+    return (h >>> 0) / 4294967296;
+  };
+
+  const m: boolean[][] = Array.from({ length: n }, () =>
+    Array.from({ length: n }, () => aleatorio() > 0.5),
+  );
+
+  const cantos: [number, number][] = [
+    [0, 0],
+    [n - 7, 0],
+    [0, n - 7],
+  ];
+
+  for (const [x0, y0] of cantos) {
+    // faixa branca em volta do quadrado
+    for (let y = y0 - 1; y <= y0 + 7; y++) {
+      for (let x = x0 - 1; x <= x0 + 7; x++) {
+        if (x >= 0 && y >= 0 && x < n && y < n) m[y][x] = false;
+      }
+    }
+    // quadrado 7x7: borda preta, meio branco, centro 3x3 preto
+    for (let dy = 0; dy < 7; dy++) {
+      for (let dx = 0; dx < 7; dx++) {
+        const borda = dx === 0 || dy === 0 || dx === 6 || dy === 6;
+        const centro = dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4;
+        m[y0 + dy][x0 + dx] = borda || centro;
+      }
+    }
+  }
+
+  const pontos: { x: number; y: number }[] = [];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      if (m[y][x]) pontos.push({ x, y });
+    }
+  }
+  return pontos;
+}
+
+function gerarBoleto(total: number, vencimento: Date): BoletoGerado {
+  const base = Date.UTC(1997, 9, 7);
+  const alvo = Date.UTC(vencimento.getFullYear(), vencimento.getMonth(), vencimento.getDate());
+  const fator = String(Math.floor((alvo - base) / 86400000))
+    .padStart(4, '0')
+    .slice(-4);
+  const valor = String(Math.round(total * 100))
+    .padStart(10, '0')
+    .slice(-10);
+
+  const campo1 = '34191' + digitosAleatorios(5);
+  const campo2 = digitosAleatorios(11);
+  const campo3 = digitosAleatorios(11);
+  const dv = digitosAleatorios(1);
+
+  const linhaDigitavel =
+    `${campo1.slice(0, 5)}.${campo1.slice(5)} ` +
+    `${campo2.slice(0, 5)}.${campo2.slice(5)} ` +
+    `${campo3.slice(0, 5)}.${campo3.slice(5)} ` +
+    `${dv} ${fator}${valor}`;
+
+  const digitos = (campo1 + campo2 + campo3 + dv + fator + valor).split('').map(Number);
+  const barras: { w: number; preta: boolean }[] = [];
+  for (const d of digitos) {
+    barras.push({ w: (1 + (d % 4)) * 2, preta: true });
+    barras.push({ w: (1 + (d % 3)) * 2, preta: false });
+  }
+
+  return { linhaDigitavel, vencimento: vencimento.toLocaleDateString('pt-BR'), barras };
+}
 
 type Metodo = 'pix' | 'cartao' | 'boleto';
 type Etapa = 'dados' | 'pix' | 'boleto';
@@ -140,9 +256,19 @@ function gerarBoleto(total: number, vencimento: Date): BoletoGerado {
   styleUrl: './checkout.css',
 })
 export class Checkout implements OnInit, OnDestroy {
+<<<<<<< HEAD
   carrinhoFacade = inject(CarrinhoFacade);
   authFacade = inject(AuthFacade);
   private emailjsService = inject(EmailjsService);
+=======
+PagarAgora() {
+throw new Error('Method not implemented.');
+}
+  carrinhoFacade = inject(CarrinhoFacade);
+  authFacade = inject(AuthFacade);
+  private emailjsService = inject(EmailjsService);
+  private mercadoPagoService = inject(MercadoPagoService);
+>>>>>>> origin/tayssa
   private platformId = inject(PLATFORM_ID);
   private fb = inject(FormBuilder);
 
@@ -154,8 +280,15 @@ export class Checkout implements OnInit, OnDestroy {
   processandoPagamento = signal<boolean>(false);
   erroPagamento = signal<string | null>(null);
 
+<<<<<<< HEAD
   // O endereço só é pedido por cartão (antifraude) e boleto (dados do pagador). PIX não precisa.
   precisaEndereco = computed(() => this.metodoPagamento() !== 'pix');
+=======
+  // Endereço somente para cartão e boleto.
+  precisaEndereco = computed(
+    () => this.metodoPagamento() === 'cartao' || this.metodoPagamento() === 'boleto',
+  );
+>>>>>>> origin/tayssa
 
   // pedido
   pedidoAtual = signal<PedidoEmail | null>(null);
@@ -223,7 +356,11 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
+<<<<<<< HEAD
     // PIX é o método inicial: cartão e endereço ficam desligados (não entram na validação)
+=======
+    // PIX é o método inicial: cartão e endereço ficam desligados
+>>>>>>> origin/tayssa
     this.cartao.disable();
     this.endereco.disable();
 
@@ -249,7 +386,16 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   nomeMetodo(metodo: Metodo): string {
+<<<<<<< HEAD
     return { pix: 'PIX', cartao: 'Cartão de crédito', boleto: 'Boleto bancário' }[metodo];
+=======
+    return {
+      pix: 'PIX',
+      cartao: 'Cartão de crédito',
+      boleto: 'Boleto bancário',
+      'mercado-pago': 'Mercado Pago',
+    }[metodo];
+>>>>>>> origin/tayssa
   }
 
   get rotuloBotao(): string {
@@ -259,6 +405,11 @@ export class Checkout implements OnInit, OnDestroy {
         return 'Gerar QR Code PIX';
       case 'boleto':
         return 'Gerar boleto';
+<<<<<<< HEAD
+=======
+      case 'mercado-pago':
+        return 'Continuar com Mercado Pago';
+>>>>>>> origin/tayssa
       default:
         return `Pagar ${this.moeda(this.carrinhoFacade.total())}`;
     }
@@ -273,15 +424,24 @@ export class Checkout implements OnInit, OnDestroy {
     this.metodoPagamento.set(metodo);
     this.erroPagamento.set(null);
 
+<<<<<<< HEAD
     // campos do cartão: só no cartão
+=======
+    // Campos do cartão: só no cartão.
+>>>>>>> origin/tayssa
     if (metodo === 'cartao') {
       this.cartao.enable();
     } else {
       this.cartao.disable();
     }
 
+<<<<<<< HEAD
     // endereço: cartão e boleto pedem; PIX não
     if (metodo === 'pix') {
+=======
+    // Endereço: cartão e boleto pedem; PIX e Mercado Pago não.
+    if (metodo === 'pix' || metodo === 'mercado-pago') {
+>>>>>>> origin/tayssa
       this.endereco.disable();
     } else {
       this.endereco.enable();
@@ -330,6 +490,16 @@ export class Checkout implements OnInit, OnDestroy {
     if (this.processandoPagamento()) return;
 
     this.erroPagamento.set(null);
+<<<<<<< HEAD
+=======
+
+    // Mercado Pago possui fluxo próprio: não conclui nem simula uma compra aqui.
+    if (this.metodoPagamento() === 'mercado-pago') {
+      this.pagarComMercadoPago();
+      return;
+    }
+
+>>>>>>> origin/tayssa
     this.montarPedido();
 
     switch (this.metodoPagamento()) {
@@ -356,7 +526,11 @@ export class Checkout implements OnInit, OnDestroy {
     }
   }
 
+<<<<<<< HEAD
   // Cria o pedido (cópia dos itens do carrinho) e guarda na sessão
+=======
+  // Cria o pedido (cópia dos itens do carrinho) e guarda na sessão.
+>>>>>>> origin/tayssa
   private montarPedido(): void {
     const email = this.formulario.get('email')?.value as string;
     const itens = this.carrinhoFacade.itens().map((item) => ({ ...item }));
@@ -381,6 +555,59 @@ export class Checkout implements OnInit, OnDestroy {
     }
   }
 
+<<<<<<< HEAD
+=======
+  // ---------- Mercado Pago ----------
+
+  private pagarComMercadoPago(): void {
+    if (!isPlatformBrowser(this.platformId)) {
+      this.erroPagamento.set('O pagamento só pode ser iniciado pelo navegador.');
+      return;
+    }
+
+    const email = String(this.formulario.get('email')?.value ?? '').trim();
+    const itens = this.carrinhoFacade.itens();
+
+    if (!itens.length) {
+      this.erroPagamento.set('Seu carrinho está vazio.');
+      return;
+    }
+
+    if (!email) {
+      this.erroPagamento.set('Informe seu e-mail para continuar.');
+      return;
+    }
+
+    this.processandoPagamento.set(true);
+
+    this.mercadoPagoService.criarPreferencia(itens, email).subscribe({
+      next: (preferencia) => {
+        // Exige o endereço de teste para impedir redirecionamento acidental
+        // para um checkout de produção.
+        const linkTeste = preferencia.sandboxInitPoint;
+
+        if (!linkTeste) {
+          this.processandoPagamento.set(false);
+          this.erroPagamento.set(
+            'O backend não retornou o link de teste do Mercado Pago. Verifique a configuração da preferência no servidor.',
+          );
+          return;
+        }
+
+        window.location.href = linkTeste;
+      },
+      error: (erro) => {
+        console.error('Erro ao criar preferência do Mercado Pago:', erro);
+        this.processandoPagamento.set(false);
+        this.erroPagamento.set(
+          erro?.error?.message ||
+            'Não foi possível iniciar o pagamento pelo Mercado Pago. Tente novamente.',
+        );
+      },
+    });
+  }
+
+>>>>>>> origin/tayssa
   // ---------- PIX ----------
 
   private montarPixCopiaECola(valor: number): string {
@@ -429,7 +656,11 @@ export class Checkout implements OnInit, OnDestroy {
       }
     }, 1000);
 
+<<<<<<< HEAD
     // "o banco avisou que o PIX caiu"
+=======
+    // Simulação local: não representa uma confirmação bancária real.
+>>>>>>> origin/tayssa
     this.agendar(() => this.concluirCompra(), 10000);
   }
 
@@ -473,7 +704,11 @@ export class Checkout implements OnInit, OnDestroy {
     }, 2500);
   }
 
+<<<<<<< HEAD
   // ---------- conclusão ----------
+=======
+  // ---------- conclusão das simulações locais ----------
+>>>>>>> origin/tayssa
 
   async copiar(texto: string, alvo: 'pix' | 'boleto'): Promise<void> {
     try {
@@ -485,7 +720,12 @@ export class Checkout implements OnInit, OnDestroy {
     }
   }
 
+<<<<<<< HEAD
   // Pagamento aprovado: gera as chaves, manda o e-mail e ESVAZIA O CARRINHO
+=======
+  // Usado apenas pelas simulações locais de PIX, boleto e cartão.
+  // Não chamar para o retorno do Mercado Pago sem validação do backend.
+>>>>>>> origin/tayssa
   private concluirCompra(): void {
     if (this.compraFinalizada()) return;
 
@@ -611,6 +851,18 @@ export class Checkout implements OnInit, OnDestroy {
 
   private agendar(fn: () => void, ms: number): void {
     this.timers.push(setTimeout(fn, ms));
+<<<<<<< HEAD
+  }
+
+  private limparTimers(): void {
+    this.timers.forEach((t) => clearTimeout(t));
+    this.timers = [];
+    if (this.intervalo) {
+      clearInterval(this.intervalo);
+      this.intervalo = undefined;
+    }
+=======
+>>>>>>> origin/tayssa
   }
 
   private limparTimers(): void {
