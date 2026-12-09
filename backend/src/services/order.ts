@@ -1,18 +1,20 @@
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
 import { HttpError } from '../middleware/error-handler.js';
+import { gerarChaveDemonstracao, gerarNumeroPedido } from '../utils/generator.js';
 import { AsaasService, asaasBillingType } from './asaas.js';
 
 export const createOrderSchema = z.object({
   items: z
     .array(
       z.object({
-        productId: z.string().uuid(),
+        productId: z.string().min(1),
         quantity: z.number().int().positive().max(99),
+        unitPriceCents: z.number().int().nonnegative().optional(),
       }),
     )
     .min(1)
     .max(100),
+  totalCents: z.number().int().positive().optional(),
   paymentMethod: z.enum(['pix', 'cartao', 'boleto']),
   idempotencyKey: z.string().trim().min(1).max(200),
   customer: z.object({
@@ -24,40 +26,35 @@ export const createOrderSchema = z.object({
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
-interface OrderRow {
-  id: string;
-  user_id: string;
-  total_cents: number;
-  payment_method: string;
-  status: string;
-  asaas_payment_id: string | null;
+export interface GeneratedOrderResult {
+  orderNumber: string;
+  userId: string;
+  customerEmail: string;
+  totalCents: number;
+  paymentMethod: 'pix' | 'cartao' | 'boleto';
+  asaasCustomerId: string;
+  asaasPaymentId: string;
+  items: {
+    productId: string;
+    quantity: number;
+    activationKey: string;
+  }[];
 }
 
-export async function createOrder(userId: string, input: CreateOrderInput): Promise<OrderRow> {
-  const supabase = getSupabaseAdmin();
-  const { data: orderId, error: rpcError } = await supabase.rpc('create_order', {
-    p_user_id: userId,
-    p_idempotency_key: input.idempotencyKey,
-    p_items: input.items,
-    p_method: input.paymentMethod,
-  });
+export async function createOrder(
+  userId: string,
+  input: CreateOrderInput,
+  totalCentsOverride?: number,
+): Promise<GeneratedOrderResult> {
+  const orderNumber = gerarNumeroPedido();
 
-  if (rpcError || !orderId) {
-    throw new HttpError(502, 'Não foi possível criar o pedido.', 'order_creation_failed');
-  }
+  const calculatedTotal =
+    totalCentsOverride ??
+    input.totalCents ??
+    input.items.reduce((acc, item) => acc + (item.unitPriceCents ?? 0) * item.quantity, 0);
 
-  const { data: order, error: orderError } = await supabase
-    .from('orders')
-    .select('id, user_id, total_cents, payment_method, status, asaas_payment_id')
-    .eq('id', orderId)
-    .single<OrderRow>();
-
-  if (orderError || !order) {
-    throw new HttpError(502, 'Pedido criado, mas não pôde ser recuperado.', 'order_read_failed');
-  }
-
-  if (order.asaas_payment_id) {
-    return order;
+  if (calculatedTotal <= 0) {
+    throw new HttpError(400, 'Valor total do pedido inválido.', 'invalid_order_total');
   }
 
   try {
@@ -66,40 +63,30 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
     const payment = await asaas.createPayment({
       customerId: customer.id,
       billingType: asaasBillingType(input.paymentMethod),
-      valueCents: order.total_cents,
-      description: `Pedido Caribe Gaming ${order.id}`,
+      valueCents: calculatedTotal,
+      description: `Pedido Caribe Gaming ${orderNumber}`,
     });
 
-    const { data: updatedOrder, error: updateError } = await supabase
-      .from('orders')
-      .update({
-        asaas_payment_id: payment.id,
-        status: 'payment_pending',
-      })
-      .eq('id', order.id)
-      .select('id, user_id, total_cents, payment_method, status, asaas_payment_id')
-      .single<OrderRow>();
+    const itemsWithKeys = input.items.map((item) => ({
+      productId: item.productId,
+      quantity: item.quantity,
+      activationKey: gerarChaveDemonstracao(),
+    }));
 
-    if (updateError || !updatedOrder) {
-      await markOrderFailed(order.id);
-      throw new HttpError(502, 'Cobrança criada, mas o pedido não pôde ser atualizado.', 'order_update_failed');
-    }
-
-    return updatedOrder;
+    return {
+      orderNumber,
+      userId,
+      customerEmail: input.customer.email,
+      totalCents: calculatedTotal,
+      paymentMethod: input.paymentMethod,
+      asaasCustomerId: customer.id,
+      asaasPaymentId: payment.id,
+      items: itemsWithKeys,
+    };
   } catch (error) {
-    await markOrderFailed(order.id);
-    throw error;
-  }
-}
-
-async function markOrderFailed(orderId: string): Promise<void> {
-  const { error } = await getSupabaseAdmin()
-    .from('orders')
-    .update({ status: 'failed' })
-    .eq('id', orderId)
-    .not('status', 'in', '(paid,completed)');
-
-  if (error) {
-    console.error('Unable to mark order as failed', { orderId, error });
+    if (error instanceof HttpError) {
+      throw error;
+    }
+    throw new HttpError(502, 'Não foi possível processar o pedido.', 'order_creation_failed');
   }
 }
