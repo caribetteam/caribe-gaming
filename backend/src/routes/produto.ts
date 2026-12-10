@@ -1,12 +1,18 @@
 import { Router } from 'express';
-import { ProdutoModel } from '../models/produto';
+import { db } from '../config/firebase';
 
 const router = Router();
+const produtosCollection = db.collection('produtos');
 
-// Listar produtos cadastrados
+// Listar produtos ativos
 router.get('/', async (_req, res) => {
   try {
-    const produtos = await ProdutoModel.find({ ativo: true });
+    const snapshot = await produtosCollection.where('ativo', '==', true).get();
+
+    const produtos = snapshot.docs.map((doc) => ({
+      ...doc.data(),
+      documentoId: doc.id,
+    }));
 
     res.json(produtos);
   } catch (error) {
@@ -18,14 +24,33 @@ router.get('/', async (_req, res) => {
   }
 });
 
-// Cadastrar um produto
+// Cadastrar produto
 router.post('/', async (req, res) => {
   try {
-    const produto = new ProdutoModel(req.body);
+    const { produtoId, nome, preco, imagem, ativo } = req.body;
 
-    await produto.save();
+    if (!produtoId || !nome || typeof preco !== 'number' || preco <= 0) {
+      return res.status(400).json({
+        mensagem: 'Produto inválido. Informe ID, nome e preço maior que zero.',
+      });
+    }
 
-    res.status(201).json(produto);
+    const produto = {
+      produtoId: String(produtoId),
+      nome,
+      preco,
+      imagem: imagem || '',
+      ativo: ativo !== false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const docRef = await produtosCollection.add(produto);
+
+    res.status(201).json({
+      documentoId: docRef.id,
+      ...produto,
+    });
   } catch (error) {
     console.error('Erro ao cadastrar produto:', error);
 

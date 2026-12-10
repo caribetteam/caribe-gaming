@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import { connectDatabase } from './config/database';
+import { db } from './config/firebase';
 import pedidosRoutes from './routes/pedidos';
 import produtosRoutes from './routes/produto';
 import mercadoPagoRoutes from './routes/mercadopago';
@@ -24,6 +24,7 @@ app.get('/api/status', (_req, res) => {
   res.json({
     message: 'Backend do Caribe Gaming funcionando!',
     status: 'online',
+    database: 'Firebase Firestore',
   });
 });
 
@@ -31,11 +32,11 @@ async function startServer() {
   const PORT = Number(process.env['PORT']) || 4000;
 
   try {
-    await connectDatabase();
-    console.log('MongoDB conectado com sucesso!');
+    const teste = await db.collection('produtos').limit(1).get();
+    console.log(`Firebase conectado. Produtos encontrados: ${teste.size}`);
   } catch (error) {
-    console.warn('MongoDB indisponível. O backend iniciará sem acesso ao banco.');
-    console.warn(error);
+    console.error('Erro ao conectar ao Firebase:', error);
+    process.exit(1);
   }
 
   app.listen(PORT, () => {
