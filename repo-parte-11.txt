@@ -2757,11 +2757,11 @@ export const environment = {
   backendUrl: 'http://localhost:3000',
   firebase: {
     apiKey: '[MASCARADO]',
-    authDomain: 'caribe-gaming.firebaseapp.com',
-    projectId: 'caribe-gaming',
-    storageBucket: 'caribe-gaming.firebasestorage.app',
-    messagingSenderId: '608966641670',
-    appId: '1:608966641670:web:e39ee5af71e3ba5a049b87',
+    authDomain: 'caribe-gaming-58e09.firebaseapp.com',
+    projectId: 'caribe-gaming-58e09',
+    storageBucket: 'caribe-gaming-58e09.firebasestorage.app',
+    messagingSenderId: '791761137554',
+    appId: '1:791761137554:web:e57e43d23d29e46af49b4b',
   },
 };
 
@@ -3268,6 +3268,14 @@ ij_typescript_use_double_quotes = false
 [*.md]
 max_line_length = off
 trim_trailing_whitespace = false
+
+
+===== .firebaserc =====
+{
+  "projects": {
+    "default": "caribe-gaming-58e09"
+  }
+}
 
 
 ===== .gitignore =====
@@ -3939,6 +3947,41 @@ Error: Cannot find module 'C:\caribe\caribe-gaming\caribe-gaming\index.js'
 }
 
 Node.js v24.19.0
+
+
+===== firebase.json =====
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}
+
+
+===== firestore.rules =====
+rules_version = '2';
+
+// O backend usa o Admin SDK e ignora estas regras.
+// O frontend só acessa o próprio carrinho, o próprio perfil e o catálogo ativo.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /carrinhos/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Só leitura: o role é gravado pelo backend (Admin SDK) ou pelo console.
+    match /profiles/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /products/{productId} {
+      allow read: if resource.data.active == true;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
 
 
 ===== mcp.json =====

@@ -21,7 +21,6 @@ caribe-gaming/
 │   │   │   └── error-handler.ts
 │   │   ├── routes
 │   │   │   ├── admin.ts
-│   │   │   ├── cart.ts
 │   │   │   ├── favorites.ts
 │   │   │   ├── health.ts
 │   │   │   ├── orders.ts
@@ -38,6 +37,7 @@ caribe-gaming/
 │   │   ├── app.spec.ts
 │   │   ├── app.ts
 │   │   └── server.ts
+│   ├── .env
 │   ├── .env.example
 │   ├── .gitignore
 │   ├── package-lock.json
@@ -304,12 +304,15 @@ caribe-gaming/
 │   ├── styles.css
 │   └── test.ts
 ├── .editorconfig
+├── .firebaserc
 ├── .gitignore
 ├── .npmrc
 ├── .prettierrc
 ├── AI_PROJECT_CONTEXT.md
 ├── angular.json
 ├── err.log
+├── firebase.json
+├── firestore.rules
 ├── mcp.json
 ├── out.log
 ├── package-lock.json
@@ -322,6 +325,9 @@ caribe-gaming/
 ├── tsconfig.spec.json
 ├── vercel.json
 └── vitest.config.ts
+
+ITENS OMITIDOS
+- backend/.env: arquivo de segredos (.env), conteúdo não lido
 
 ===== .vscode/extensions.json =====
 {
@@ -727,6 +733,9 @@ export const env = {
   corsOrigins: values.CORS_ORIGINS.split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
+  firebaseConfigured: Boolean(
+    values.FIREBASE_PROJECT_ID && values.FIREBASE_CLIENT_EMAIL && values.FIREBASE_PRIVATE_KEY,
+  ),
   firebaseProjectId: values.FIREBASE_PROJECT_ID,
   firebaseClientEmail: values.FIREBASE_CLIENT_EMAIL,
   // .env files usually store the PEM key with escaped newlines.
@@ -865,7 +874,7 @@ import { getAdminAuth } from '../config/firebase.js';
 import { HttpError } from './error-handler.js';
 
 export async function requireAuth(request: Request, _response: Response, next: NextFunction) {
-  if (env.appMode !== 'integrated') {
+  if (!env.firebaseConfigured) {
     next(
       new HttpError(
         503,
@@ -1254,151 +1263,6 @@ adminRouter.patch('/admin/users/:id/role', async (request, response, next) => {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Perfil inválido.', 'invalid_user_role')
       : error);
-  }
-});
-
-
-===== backend/src/routes/cart.ts =====
-import { Router } from 'express';
-import { z } from 'zod';
-import { getDb } from '../config/firebase.js';
-import { docIdPattern, loadProductSummaries, nowIso } from '../config/firestore-utils.js';
-import { requireAuth, getAuthenticatedUserId } from '../middleware/auth.js';
-import { HttpError } from '../middleware/error-handler.js';
-
-const productIdSchema = z.string().regex(docIdPattern);
-const itemSchema = z.object({
-  productId: productIdSchema,
-  quantity: z.number().int().positive().max(99),
-});
-
-interface CartItemDoc {
-  user_id: string;
-  product_id: string;
-  quantity: number;
-  updated_at: string;
-}
-
-function cartItems() {
-  return getDb().collection('cart_items');
-}
-
-function cartItemRef(userId: string, productId: string) {
-  return cartItems().doc(`${userId}_${productId}`);
-}
-
-function toResponse(item: CartItemDoc) {
-  return { product_id: item.product_id, quantity: item.quantity, updated_at: item.updated_at };
-}
-
-export const cartRouter = Router();
-cartRouter.use(requireAuth);
-
-cartRouter.get('/cart', async (request, response, next) => {
-  try {
-    const userId = getAuthenticatedUserId(request);
-    let items;
-    try {
-      const db = getDb();
-      const snapshot = await cartItems().where('user_id', '==', userId).get();
-      const docs = snapshot.docs.map((doc) => doc.data() as CartItemDoc);
-      const products = await loadProductSummaries(
-        db,
-        docs.map((item) => item.product_id),
-      );
-      items = docs
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        .map((item) => ({ ...toResponse(item), products: products.get(item.product_id) ?? null }));
-    } catch {
-      throw new HttpError(502, 'Não foi possível carregar o carrinho.', 'cart_read_failed');
-    }
-    response.json({ items });
-  } catch (error) {
-    next(error);
-  }
-});
-
-cartRouter.post('/cart/items', async (request, response, next) => {
-  try {
-    const userId = getAuthenticatedUserId(request);
-    const item = itemSchema.parse(request.body);
-    const data: CartItemDoc = {
-      user_id: userId,
-      product_id: item.productId,
-      quantity: item.quantity,
-      updated_at: nowIso(),
-    };
-    try {
-      await cartItemRef(userId, item.productId).set(data);
-    } catch {
-      throw new HttpError(400, 'Não foi possível adicionar o item.', 'cart_item_upsert_failed');
-    }
-    response.status(201).json({ item: toResponse(data) });
-  } catch (error) {
-    next(error instanceof z.ZodError ? new HttpError(400, 'Item de carrinho inválido.', 'invalid_cart_item') : error);
-  }
-});
-
-cartRouter.patch('/cart/items/:productId', async (request, response, next) => {
-  try {
-    const userId = getAuthenticatedUserId(request);
-    const productId = productIdSchema.parse(request.params['productId']);
-    const { quantity } = z.object({ quantity: z.number().int().positive().max(99) }).parse(request.body);
-    const ref = cartItemRef(userId, productId);
-
-    let updated: CartItemDoc | null;
-    try {
-      updated = await getDb().runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(ref);
-        if (!snapshot.exists) {
-          return null;
-        }
-        const next = { ...(snapshot.data() as CartItemDoc), quantity, updated_at: nowIso() };
-        transaction.set(ref, next);
-        return next;
-      });
-    } catch {
-      throw new HttpError(400, 'Não foi possível atualizar o item.', 'cart_item_update_failed');
-    }
-    if (!updated) {
-      throw new HttpError(404, 'Item não encontrado no carrinho.', 'cart_item_not_found');
-    }
-    response.json({ item: toResponse(updated) });
-  } catch (error) {
-    next(error instanceof z.ZodError ? new HttpError(400, 'Item de carrinho inválido.', 'invalid_cart_item') : error);
-  }
-});
-
-cartRouter.delete('/cart/items/:productId', async (request, response, next) => {
-  try {
-    const userId = getAuthenticatedUserId(request);
-    const productId = productIdSchema.parse(request.params['productId']);
-    try {
-      await cartItemRef(userId, productId).delete();
-    } catch {
-      throw new HttpError(400, 'Não foi possível remover o item.', 'cart_item_delete_failed');
-    }
-    response.status(204).send();
-  } catch (error) {
-    next(error instanceof z.ZodError ? new HttpError(400, 'Produto inválido.', 'invalid_product_id') : error);
-  }
-});
-
-cartRouter.delete('/cart', async (request, response, next) => {
-  try {
-    const userId = getAuthenticatedUserId(request);
-    try {
-      const db = getDb();
-      const snapshot = await cartItems().where('user_id', '==', userId).get();
-      const batch = db.batch();
-      snapshot.docs.forEach((doc) => batch.delete(doc.ref));
-      await batch.commit();
-    } catch {
-      throw new HttpError(400, 'Não foi possível limpar o carrinho.', 'cart_clear_failed');
-    }
-    response.status(204).send();
-  } catch (error) {
-    next(error);
   }
 });
 
@@ -1826,7 +1690,7 @@ interface CreatePaymentInput {
 }
 
 export class AsaasService {
-  private ensureAvailable(): void {
+  ensureAvailable(): void {
     if (env.appMode !== 'integrated' || !env.asaasApiKey) {
       throw new HttpError(
         503,
@@ -1917,23 +1781,25 @@ export function asaasBillingType(
 }
 
 ===== backend/src/services/order.ts =====
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { getDb } from '../config/firebase.js';
+import { nowIso } from '../config/firestore-utils.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { gerarChaveDemonstracao, gerarNumeroPedido } from '../utils/generator.js';
 import { AsaasService, asaasBillingType } from './asaas.js';
 
+// Preços enviados pelo cliente são ignorados: o total é sempre recalculado a partir de `products`.
 export const createOrderSchema = z.object({
   items: z
     .array(
       z.object({
-        productId: z.string().min(1),
+        productId: z.string().trim().min(1).max(160),
         quantity: z.number().int().positive().max(99),
-        unitPriceCents: z.number().int().nonnegative().optional(),
       }),
     )
     .min(1)
     .max(100),
-  totalCents: z.number().int().positive().optional(),
   paymentMethod: z.enum(['pix', 'cartao', 'boleto']),
   idempotencyKey: [MASCARADO],
   customer: z.object({
@@ -1945,64 +1811,155 @@ export const createOrderSchema = z.object({
 
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
-export interface GeneratedOrderResult {
-  orderNumber: string;
-  userId: string;
-  customerEmail: string;
-  totalCents: number;
-  paymentMethod: 'pix' | 'cartao' | 'boleto';
-  asaasCustomerId: string;
-  asaasPaymentId: string;
-  items: {
-    productId: string;
-    quantity: number;
-    activationKey: string;
-  }[];
+export interface OrderItem {
+  product_id: string;
+  name: string;
+  quantity: number;
+  unit_price_cents: number;
+  activation_keys: [MASCARADO];
 }
 
-export async function createOrder(
-  userId: string,
-  input: CreateOrderInput,
-  totalCentsOverride?: number,
-): Promise<GeneratedOrderResult> {
-  const orderNumber = gerarNumeroPedido();
+export interface OrderDoc {
+  order_number: string;
+  user_id: string;
+  idempotency_key: string;
+  status: 'pending' | 'payment_pending' | 'paid' | 'failed' | 'cancelled' | 'completed';
+  total_cents: number;
+  payment_method: CreateOrderInput['paymentMethod'];
+  customer_email: string;
+  items: OrderItem[];
+  asaas_customer_id: string | null;
+  asaas_payment_id: string | null;
+  payment_url: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
-  const calculatedTotal =
-    totalCentsOverride ??
-    input.totalCents ??
-    input.items.reduce((acc, item) => acc + (item.unitPriceCents ?? 0) * item.quantity, 0);
+export interface CreatedOrder {
+  id: string;
+  order_number: string;
+  status: OrderDoc['status'];
+  total_cents: number;
+  payment_method: OrderDoc['payment_method'];
+  asaas_payment_id: string | null;
+  payment_url: string | null;
+}
 
-  if (calculatedTotal <= 0) {
+function toCreatedOrder(id: string, order: OrderDoc): CreatedOrder {
+  return {
+    id,
+    order_number: order.order_number,
+    status: order.status,
+    total_cents: order.total_cents,
+    payment_method: order.payment_method,
+    asaas_payment_id: order.asaas_payment_id,
+    payment_url: order.payment_url,
+  };
+}
+
+interface ResolvedProduct {
+  id: string;
+  name: string;
+  price_cents: number;
+}
+
+/** Aceita o id do documento em `products` ou o Steam App ID (o que o frontend envia hoje). */
+async function resolveProduct(productId: string): Promise<ResolvedProduct | null> {
+  const products = getDb().collection('products');
+  let snapshot = await products.doc(productId).get();
+  if (!snapshot.exists && /^\d+$/.test(productId)) {
+    const bySteamId = await products.where('steam_app_id', '==', Number(productId)).limit(1).get();
+    snapshot = bySteamId.docs[0] ?? snapshot;
+  }
+  const data = snapshot.data();
+  if (!snapshot.exists || !data || data['active'] !== true) {
+    return null;
+  }
+  return { id: snapshot.id, name: data['name'], price_cents: data['price_cents'] };
+}
+
+export async function createOrder(userId: string, input: CreateOrderInput): Promise<CreatedOrder> {
+  const asaas = new AsaasService();
+  asaas.ensureAvailable();
+
+  const db = getDb();
+  // Mesmo usuário + mesma chave = mesmo pedido (repetir o POST não gera cobrança nova).
+  const orderId = createHash('sha256').update(`${userId}:${input.idempotencyKey}`).digest('hex').slice(0, 40);
+  const orderRef = db.collection('orders').doc(orderId);
+
+  const existing = await orderRef.get();
+  if (existing.exists) {
+    return toCreatedOrder(orderId, existing.data() as OrderDoc);
+  }
+
+  const items: OrderItem[] = [];
+  for (const item of input.items) {
+    const product = await resolveProduct(item.productId);
+    if (!product) {
+      throw new HttpError(400, `Produto indisponível: ${item.productId}.`, 'order_product_unavailable');
+    }
+    items.push({
+      product_id: product.id,
+      name: product.name,
+      quantity: item.quantity,
+      unit_price_cents: product.price_cents,
+      activation_keys: [MASCARADO] length: item.quantity }, () => gerarChaveDemonstracao()),
+    });
+  }
+
+  const totalCents = items.reduce((sum, item) => sum + item.unit_price_cents * item.quantity, 0);
+  if (totalCents <= 0) {
     throw new HttpError(400, 'Valor total do pedido inválido.', 'invalid_order_total');
   }
 
+  const now = nowIso();
+  const order: OrderDoc = {
+    order_number: gerarNumeroPedido(),
+    user_id: userId,
+    idempotency_key: [MASCARADO],
+    status: 'pending',
+    total_cents: totalCents,
+    payment_method: input.paymentMethod,
+    customer_email: input.customer.email,
+    items,
+    asaas_customer_id: null,
+    asaas_payment_id: null,
+    payment_url: null,
+    created_at: now,
+    updated_at: now,
+  };
+
   try {
-    const asaas = new AsaasService();
+    // `create` falha se outra requisição com a mesma chave já gravou o pedido.
+    await orderRef.create(order);
+  } catch {
+    const concurrent = await orderRef.get();
+    if (concurrent.exists) {
+      return toCreatedOrder(orderId, concurrent.data() as OrderDoc);
+    }
+    throw new HttpError(502, 'Não foi possível registrar o pedido.', 'order_persist_failed');
+  }
+
+  try {
     const customer = await asaas.createCustomer(input.customer);
     const payment = await asaas.createPayment({
       customerId: customer.id,
       billingType: asaasBillingType(input.paymentMethod),
-      valueCents: calculatedTotal,
-      description: `Pedido Caribe Gaming ${orderNumber}`,
+      valueCents: totalCents,
+      description: `Pedido Caribe Gaming ${order.order_number}`,
     });
 
-    const itemsWithKeys = [MASCARADO] => ({
-      productId: item.productId,
-      quantity: item.quantity,
-      activationKey: [MASCARADO],
-    }));
-
-    return {
-      orderNumber,
-      userId,
-      customerEmail: input.customer.email,
-      totalCents: calculatedTotal,
-      paymentMethod: input.paymentMethod,
-      asaasCustomerId: customer.id,
-      asaasPaymentId: payment.id,
-      items: itemsWithKeys,
+    const changes = {
+      status: 'payment_pending' as const,
+      asaas_customer_id: customer.id,
+      asaas_payment_id: payment.id,
+      payment_url: payment.invoiceUrl ?? payment.bankSlipUrl ?? null,
+      updated_at: nowIso(),
     };
+    await orderRef.update(changes);
+    return toCreatedOrder(orderId, { ...order, ...changes });
   } catch (error) {
+    await orderRef.update({ status: 'failed', updated_at: nowIso() }).catch(() => undefined);
     if (error instanceof HttpError) {
       throw error;
     }
@@ -2077,6 +2034,27 @@ vi.mock('./config/firebase.js', () => ({
   getAdminAuth: () => ({ verifyIdToken: [MASCARADO] }),
 }));
 
+const asaasState = vi.hoisted(() => ({
+  createCustomer: vi.fn(),
+  createPayment: vi.fn(),
+}));
+
+vi.mock('./services/asaas.js', () => ({
+  AsaasService: class {
+    ensureAvailable() {}
+    createCustomer = asaasState.createCustomer;
+    createPayment = asaasState.createPayment;
+  },
+  asaasBillingType: () => 'PIX',
+}));
+
+const orderBody = {
+  items: [{ productId: '271590', quantity: 2 }],
+  paymentMethod: 'pix',
+  idempotencyKey: '[MASCARADO]',
+  customer: { name: 'Cliente Teste', email: 'cliente@example.com', cpfCnpj: '12345678901' },
+};
+
 function query(docs: unknown[]) {
   const chain: Record<string, unknown> = {};
   for (const method of ['where', 'orderBy', 'limit', 'doc']) {
@@ -2099,7 +2077,7 @@ describe('backend API', () => {
   });
 
   it('returns 401 when a protected route has no token', async () => {
-    const response = await request(app).get('/api/cart');
+    const response = await request(app).get('/api/favorites');
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('authentication_required');
@@ -2108,21 +2086,95 @@ describe('backend API', () => {
   it('returns 401 when the Firebase token is invalid', async () => {
     state.verifyIdToken.mockRejectedValue(new Error('bad token'));
 
-    const response = await request(app).get('/api/cart').set('Authorization', 'Bearer bad');
+    const response = await request(app).get('/api/favorites').set('Authorization', 'Bearer bad');
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('invalid_token');
   });
 
-  it('rejects invalid cart input with the Zod error contract', async () => {
+  it('rejects invalid order input with the Zod error contract', async () => {
     const response = await request(app)
-      .post('/api/cart/items')
+      .post('/api/orders')
       .set('Authorization', 'Bearer test-token')
-      .send({ productId: 'product-1', quantity: 0 });
+      .send({ items: [], paymentMethod: 'pix' });
 
     expect(response.status).toBe(400);
-    expect(response.body.error.code).toBe('invalid_cart_item');
+    expect(response.body.error.code).toBe('invalid_order_request');
     expect(state.collection).not.toHaveBeenCalled();
+  });
+
+  it('prices the order on the server, persists it and stores the Asaas payment', async () => {
+    const orderRef = {
+      get: vi.fn(() => Promise.resolve({ exists: false })),
+      create: vi.fn(() => Promise.resolve()),
+      update: vi.fn(() => Promise.resolve()),
+    };
+    const missingDoc = { get: () => Promise.resolve({ exists: false, data: () => undefined }) };
+    const steamProduct = {
+      id: 'grand-theft-auto-v',
+      exists: true,
+      data: () => ({ name: 'GTA V', price_cents: 7495, active: true }),
+    };
+    state.collection.mockImplementation((name: string) =>
+      name === 'orders'
+        ? { doc: () => orderRef }
+        : {
+            doc: () => missingDoc,
+            where: () => ({ limit: () => ({ get: () => Promise.resolve({ docs: [steamProduct] }) }) }),
+          },
+    );
+    asaasState.createCustomer.mockResolvedValue({ id: 'cus_1' });
+    asaasState.createPayment.mockResolvedValue({ id: 'pay_1', status: 'PENDING', invoiceUrl: 'https://pay' });
+
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer test-token')
+      .send(orderBody);
+
+    expect(response.status).toBe(201);
+    expect(response.body.order).toMatchObject({
+      status: 'payment_pending',
+      total_cents: 14990,
+      asaas_payment_id: 'pay_1',
+      payment_url: 'https://pay',
+    });
+    expect(asaasState.createPayment).toHaveBeenCalledWith(expect.objectContaining({ valueCents: 14990 }));
+    expect(orderRef.create).toHaveBeenCalledWith(
+      expect.objectContaining({ user_id: 'firebase-user-1', status: 'pending', total_cents: 14990 }),
+    );
+    expect(orderRef.update).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'payment_pending', asaas_payment_id: 'pay_1' }),
+    );
+  });
+
+  it('returns the existing order for a repeated idempotency key without charging again', async () => {
+    const orderRef = {
+      get: vi.fn(() =>
+        Promise.resolve({
+          exists: true,
+          data: () => ({
+            order_number: 'CG-1',
+            status: 'payment_pending',
+            total_cents: 14990,
+            payment_method: 'pix',
+            asaas_payment_id: 'pay_1',
+            payment_url: null,
+          }),
+        }),
+      ),
+      create: vi.fn(),
+    };
+    state.collection.mockReturnValue({ doc: () => orderRef });
+
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', 'Bearer test-token')
+      .send(orderBody);
+
+    expect(response.status).toBe(201);
+    expect(response.body.order.asaas_payment_id).toBe('pay_1');
+    expect(orderRef.create).not.toHaveBeenCalled();
+    expect(asaasState.createPayment).not.toHaveBeenCalled();
   });
 
   it('ignores a repeated webhook status without updating the order', async () => {
@@ -2181,7 +2233,6 @@ import cors from 'cors';
 import express from 'express';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/error-handler.js';
-import { cartRouter } from './routes/cart.js';
 import { favoritesRouter } from './routes/favorites.js';
 import { healthRouter } from './routes/health.js';
 import { productsRouter } from './routes/products.js';
@@ -2206,7 +2257,6 @@ app.use('/api', ordersRouter);
 app.use('/api', webhooksRouter);
 app.use('/api', adminRouter);
 app.use('/api', rawgRouter);
-app.use('/api', cartRouter);
 app.use('/api', favoritesRouter);
 app.use('/api', (_request, response) => {
   response.status(404).json({
@@ -2232,7 +2282,7 @@ app.listen(env.port, () => {
 APP_MODE=local
 PORT=3000
 CORS_ORIGINS=http://localhost:4200
-FIREBASE_PROJECT_ID=caribe-gaming
+FIREBASE_PROJECT_ID=caribe-gaming-58e09
 FIREBASE_CLIENT_EMAIL=
 FIREBASE_PRIVATE_KEY=
 [MASCARADO]
@@ -2246,7 +2296,7 @@ RAWG_API_KEY=
 node_modules/
 dist/
 .env
-
+!.env example
 
 ===== backend/package.json =====
 {
@@ -2296,9 +2346,12 @@ npm run typecheck
 npm run dev
 ```
 
-O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Firebase Admin,
-Asaas ou RAWG configurados. O modo `integrated` valida as credenciais
-necessárias durante a inicialização.
+O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Asaas ou RAWG
+configurados. Login e dados funcionam sempre que as variáveis `FIREBASE_*`
+estiverem preenchidas (projeto `caribe-gaming-58e09`). O modo `integrated`
+também exige as credenciais do Asaas e libera pagamentos.
+
+Catálogo inicial no Firestore: `npm run seed:products`.
 
 Endpoint de verificação:
 
@@ -2431,7 +2484,8 @@ Arquivos principais:
 - `backend/src/middleware/auth.ts`: validação do Firebase ID token
   (`verifyIdToken`).
 - `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
-- `backend/src/routes/cart.ts`: API do carrinho (coleção `cart_items`).
+- `backend/src/services/order.ts`: cria e grava pedidos (`orders`) com preço
+  calculado no servidor e cobrança no Asaas.
 - `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
 - `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
 
@@ -2439,7 +2493,7 @@ Arquivos principais:
 
 ### 4.1 Ambiente e Firebase
 
-O projeto Firebase é `caribe-gaming`. A configuração web pública está em
+O projeto Firebase é `caribe-gaming-58e09` (frontend e backend no mesmo projeto). A configuração web pública está em
 [src/environments/environment.ts](../src/environments/environment.ts)
 (`environment.firebase`) e é registrada em `app.config.ts`
 (`provideFirebaseApp`, `provideAuth`, `provideFirestore`).
@@ -2462,7 +2516,8 @@ Implementada em `src/app/core/services/auth.ts`:
   (`backend-auth.interceptor.ts`).
 
 `AuthFacade` expõe o usuário atual e considera admin somente quando
-`role === 'admin'`. Os guards usam `AuthService`; não devem voltar a consultar
+`profiles/{uid}.role === 'admin'` (lido do Firestore por `AuthService.ehAdmin$`,
+também usado pelo `adminGuard`). Os guards usam `AuthService`; não devem voltar a consultar
 um e-mail fixo.
 
 Observação: o role real deve ser confiável no perfil (`profiles/{uid}` no
@@ -2475,9 +2530,9 @@ no token não deve ser a única fonte de autorização para operações administ
 `CarrinhoFacade` sincroniza o carrinho do usuário logado diretamente com o
 documento `carrinhos/{uid}` do Firestore (mescla local + nuvem ao logar).
 
-O backend também expõe `/api/cart` (coleção `cart_items`), mas o frontend não
-o consome hoje. Escolher uma única fonte de verdade antes de evoluir o
-carrinho.
+O carrinho tem uma única fonte de verdade: `carrinhos/{uid}` no Firestore,
+gravado pelo frontend. O backend não tem rota de carrinho; o preço cobrado é
+sempre recalculado em `POST /api/orders`.
 
 ### 4.4 Favoritos
 
@@ -2564,12 +2619,6 @@ ASAAS_WEBHOOK_TOKEN
 ```text
 GET    /health
 
-GET    /api/cart
-POST   /api/cart/items
-PATCH  /api/cart/items/:productId
-DELETE /api/cart/items/:productId
-DELETE /api/cart
-
 GET    /api/favorites
 POST   /api/favorites
 DELETE /api/favorites/:productId
@@ -2590,14 +2639,15 @@ Authorization: Bearer <firebase-id-token>
 O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta é
 `401 authentication_required`; token inválido resulta em `401 invalid_token`.
 
-Payload de item de carrinho:
+`POST /api/orders`:
 
-```json
-{
-  "productId": "<id do documento em products>",
-  "quantity": 1
-}
-```
+- `productId` pode ser o id do documento em `products` ou o Steam App ID;
+- o total vem de `products.price_cents`, nunca do cliente;
+- o pedido é gravado como `pending`, depois vira `payment_pending` com o
+  `asaas_payment_id` (ou `failed` se o Asaas falhar);
+- o id do pedido deriva de `uid + idempotencyKey`: repetir o POST devolve o
+  mesmo pedido sem nova cobrança;
+- o webhook do Asaas avança o status pelo `asaas_payment_id`.
 
 `quantity` é inteiro positivo com máximo 99. Payloads inválidos retornam erro
 controlado por Zod. O backend não deve retornar sucesso falso em falhas de
@@ -2621,9 +2671,10 @@ Coleções usadas pelo backend:
 ```text
 profiles      {uid} → role ('customer' | 'admin'), updated_at
 products      slug, name, price_cents, currency, active, steam_app_id, ...
-cart_items    {uid}_{productId} → user_id, product_id, quantity, updated_at
 favorites     {uid}_{productId} → user_id, product_id, created_at
-orders        user_id, status, total_cents, payment_method, asaas_payment_id, ...
+orders        user_id, order_number, status, total_cents, payment_method,
+              items[{product_id, quantity, unit_price_cents, activation_keys}],
+              asaas_payment_id, payment_url, idempotency_key, ...
 ```
 
 Usada pelo frontend: `carrinhos/{uid}`.
@@ -2638,8 +2689,10 @@ Regras principais:
 - slug de produto único (checado em transação na criação pelo admin);
 - consultas evitam índices compostos: filtram no Firestore e ordenam em memória
   (exceto `orders` ordenado por `created_at`);
-- as regras de segurança do Firestore (`firestore.rules`) devem impedir que o
-  cliente grave `profiles`, `products` e `orders`; o backend usa Admin SDK.
+- `firestore.rules` (publicado no projeto) libera ao cliente só o próprio
+  `carrinhos/{uid}`, a leitura do próprio `profiles/{uid}` e a leitura de
+  produtos ativos; o resto é exclusivo do
+  backend, que usa o Admin SDK.
 
 Para promover o primeiro admin, criar manualmente no console o documento
 `profiles/{uid}` com `role: "admin"`.
@@ -2705,18 +2758,12 @@ legadas.
 1. Corrigir testes legados do frontend.
 2. Garantir que o catálogo do frontend use os ids de `products` no Firestore.
 3. Migrar `FavoritosService` para a API por usuário.
-4. Escrever e publicar `firestore.rules` coerentes com o acesso do backend.
 5. Implementar catálogo backend/repository em vez de depender só de fixtures.
 
 ### Pedidos e pagamentos
 
-1. Criar `POST /api/orders`.
-2. Validar body com Zod.
-3. Recalcular preços no backend a partir de `products`.
-4. Persistir pedido e itens no Firestore em transação.
-5. Aplicar `idempotency_key`.
-6. Persistir eventos e estados de pagamento.
-7. Integrar Asaas Sandbox somente após os passos anteriores.
+1. Revelar as chaves de ativação ao cliente só depois de `paid`.
+2. Persistir o histórico de eventos de pagamento.
 
 ### Integrações futuras
 
@@ -2835,8 +2882,6 @@ import { Injectable, inject, computed } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { AuthService } from '../services/auth';
 
-const EMAIL_ADMIN = 'admin@email.com';
-
 @Injectable({
   providedIn: 'root',
 })
@@ -2849,7 +2894,7 @@ export class AuthFacade {
     return !!this.usuarioAtual();
   }
 
-  ehAdmin = computed(() => this.usuarioAtual()?.email === EMAIL_ADMIN);
+  ehAdmin = toSignal(this.authService.ehAdmin$, { initialValue: false });
 
   // nome de exibição: usa o nome de usuário se tiver, senão cai no email
   nomeExibicao = computed(() => {
@@ -3059,24 +3104,16 @@ export class CarrinhoFacade {
 ===== src/app/core/guards/admin-guard.ts =====
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
-import { Auth, user } from '@angular/fire/auth';
 import { map, take } from 'rxjs';
-
-const EMAIL_ADMIN = 'admin@email.com';
+import { AuthService } from '../services/auth';
 
 export const adminGuard: CanActivateFn = () => {
-  const auth = inject(Auth);
+  const authService = inject(AuthService);
   const router = inject(Router);
 
-  return user(auth).pipe(
+  return authService.ehAdmin$.pipe(
     take(1),
-    map((usuario) => {
-      if (usuario?.email === EMAIL_ADMIN) {
-        return true;
-      }
-      router.navigate(['/']);
-      return false;
-    }),
+    map((ehAdmin) => (ehAdmin ? true : router.createUrlTree(['/']))),
   );
 };
 

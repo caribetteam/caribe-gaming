@@ -26,7 +26,7 @@ interface CreatePaymentInput {
 }
 
 export class AsaasService {
-  private ensureAvailable(): void {
+  ensureAvailable(): void {
     if (env.appMode !== 'integrated' || !env.asaasApiKey) {
       throw new HttpError(
         503,

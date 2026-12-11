@@ -2,11 +2,11 @@ export const environment = {
   production: false,
   backendUrl: 'http://localhost:3000',
   firebase: {
-    apiKey: 'AIzaSyDf3qwBX9t5UQT7jFdY3KYkfVSHVWOoTms',
-    authDomain: 'caribe-gaming.firebaseapp.com',
-    projectId: 'caribe-gaming',
-    storageBucket: 'caribe-gaming.firebasestorage.app',
-    messagingSenderId: '608966641670',
-    appId: '1:608966641670:web:e39ee5af71e3ba5a049b87',
+    apiKey: 'AIzaSyAIzcG_Vjc8QivpYHp4JkmAJLZ1X3W3X8k',
+    authDomain: 'caribe-gaming-58e09.firebaseapp.com',
+    projectId: 'caribe-gaming-58e09',
+    storageBucket: 'caribe-gaming-58e09.firebasestorage.app',
+    messagingSenderId: '791761137554',
+    appId: '1:791761137554:web:e57e43d23d29e46af49b4b',
   },
 };

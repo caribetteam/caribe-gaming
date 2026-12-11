@@ -2,7 +2,6 @@ import cors from 'cors';
 import express from 'express';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/error-handler.js';
-import { cartRouter } from './routes/cart.js';
 import { favoritesRouter } from './routes/favorites.js';
 import { healthRouter } from './routes/health.js';
 import { productsRouter } from './routes/products.js';
@@ -27,7 +26,6 @@ app.use('/api', ordersRouter);
 app.use('/api', webhooksRouter);
 app.use('/api', adminRouter);
 app.use('/api', rawgRouter);
-app.use('/api', cartRouter);
 app.use('/api', favoritesRouter);
 app.use('/api', (_request, response) => {
   response.status(404).json({

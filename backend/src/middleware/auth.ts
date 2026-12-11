@@ -4,7 +4,7 @@ import { getAdminAuth } from '../config/firebase.js';
 import { HttpError } from './error-handler.js';
 
 export async function requireAuth(request: Request, _response: Response, next: NextFunction) {
-  if (env.appMode !== 'integrated') {
+  if (!env.firebaseConfigured) {
     next(
       new HttpError(
         503,

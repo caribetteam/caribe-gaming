@@ -20,10 +20,12 @@ export interface CreateOrderRequest {
 
 export interface CreatedOrder {
   id: string;
+  order_number: string;
   status: string;
   total_cents: number;
   payment_method: string;
   asaas_payment_id: string | null;
+  payment_url: string | null;
 }
 
 @Injectable({ providedIn: 'root' })

@@ -49,6 +49,9 @@ export const env = {
   corsOrigins: values.CORS_ORIGINS.split(',')
     .map((origin) => origin.trim())
     .filter(Boolean),
+  firebaseConfigured: Boolean(
+    values.FIREBASE_PROJECT_ID && values.FIREBASE_CLIENT_EMAIL && values.FIREBASE_PRIVATE_KEY,
+  ),
   firebaseProjectId: values.FIREBASE_PROJECT_ID,
   firebaseClientEmail: values.FIREBASE_CLIENT_EMAIL,
   // .env files usually store the PEM key with escaped newlines.

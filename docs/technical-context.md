@@ -101,7 +101,8 @@ Arquivos principais:
 - `backend/src/middleware/auth.ts`: validação do Firebase ID token
   (`verifyIdToken`).
 - `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
-- `backend/src/routes/cart.ts`: API do carrinho (coleção `cart_items`).
+- `backend/src/services/order.ts`: cria e grava pedidos (`orders`) com preço
+  calculado no servidor e cobrança no Asaas.
 - `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
 - `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
 
@@ -109,7 +110,7 @@ Arquivos principais:
 
 ### 4.1 Ambiente e Firebase
 
-O projeto Firebase é `caribe-gaming`. A configuração web pública está em
+O projeto Firebase é `caribe-gaming-58e09` (frontend e backend no mesmo projeto). A configuração web pública está em
 [src/environments/environment.ts](../src/environments/environment.ts)
 (`environment.firebase`) e é registrada em `app.config.ts`
 (`provideFirebaseApp`, `provideAuth`, `provideFirestore`).
@@ -132,7 +133,8 @@ Implementada em `src/app/core/services/auth.ts`:
   (`backend-auth.interceptor.ts`).
 
 `AuthFacade` expõe o usuário atual e considera admin somente quando
-`role === 'admin'`. Os guards usam `AuthService`; não devem voltar a consultar
+`profiles/{uid}.role === 'admin'` (lido do Firestore por `AuthService.ehAdmin$`,
+também usado pelo `adminGuard`). Os guards usam `AuthService`; não devem voltar a consultar
 um e-mail fixo.
 
 Observação: o role real deve ser confiável no perfil (`profiles/{uid}` no
@@ -145,9 +147,9 @@ no token não deve ser a única fonte de autorização para operações administ
 `CarrinhoFacade` sincroniza o carrinho do usuário logado diretamente com o
 documento `carrinhos/{uid}` do Firestore (mescla local + nuvem ao logar).
 
-O backend também expõe `/api/cart` (coleção `cart_items`), mas o frontend não
-o consome hoje. Escolher uma única fonte de verdade antes de evoluir o
-carrinho.
+O carrinho tem uma única fonte de verdade: `carrinhos/{uid}` no Firestore,
+gravado pelo frontend. O backend não tem rota de carrinho; o preço cobrado é
+sempre recalculado em `POST /api/orders`.
 
 ### 4.4 Favoritos
 
@@ -234,12 +236,6 @@ ASAAS_WEBHOOK_TOKEN
 ```text
 GET    /health
 
-GET    /api/cart
-POST   /api/cart/items
-PATCH  /api/cart/items/:productId
-DELETE /api/cart/items/:productId
-DELETE /api/cart
-
 GET    /api/favorites
 POST   /api/favorites
 DELETE /api/favorites/:productId
@@ -260,14 +256,15 @@ Authorization: Bearer <firebase-id-token>
 O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta é
 `401 authentication_required`; token inválido resulta em `401 invalid_token`.
 
-Payload de item de carrinho:
+`POST /api/orders`:
 
-```json
-{
-  "productId": "<id do documento em products>",
-  "quantity": 1
-}
-```
+- `productId` pode ser o id do documento em `products` ou o Steam App ID;
+- o total vem de `products.price_cents`, nunca do cliente;
+- o pedido é gravado como `pending`, depois vira `payment_pending` com o
+  `asaas_payment_id` (ou `failed` se o Asaas falhar);
+- o id do pedido deriva de `uid + idempotencyKey`: repetir o POST devolve o
+  mesmo pedido sem nova cobrança;
+- o webhook do Asaas avança o status pelo `asaas_payment_id`.
 
 `quantity` é inteiro positivo com máximo 99. Payloads inválidos retornam erro
 controlado por Zod. O backend não deve retornar sucesso falso em falhas de
@@ -291,9 +288,10 @@ Coleções usadas pelo backend:
 ```text
 profiles      {uid} → role ('customer' | 'admin'), updated_at
 products      slug, name, price_cents, currency, active, steam_app_id, ...
-cart_items    {uid}_{productId} → user_id, product_id, quantity, updated_at
 favorites     {uid}_{productId} → user_id, product_id, created_at
-orders        user_id, status, total_cents, payment_method, asaas_payment_id, ...
+orders        user_id, order_number, status, total_cents, payment_method,
+              items[{product_id, quantity, unit_price_cents, activation_keys}],
+              asaas_payment_id, payment_url, idempotency_key, ...
 ```
 
 Usada pelo frontend: `carrinhos/{uid}`.
@@ -308,8 +306,10 @@ Regras principais:
 - slug de produto único (checado em transação na criação pelo admin);
 - consultas evitam índices compostos: filtram no Firestore e ordenam em memória
   (exceto `orders` ordenado por `created_at`);
-- as regras de segurança do Firestore (`firestore.rules`) devem impedir que o
-  cliente grave `profiles`, `products` e `orders`; o backend usa Admin SDK.
+- `firestore.rules` (publicado no projeto) libera ao cliente só o próprio
+  `carrinhos/{uid}`, a leitura do próprio `profiles/{uid}` e a leitura de
+  produtos ativos; o resto é exclusivo do
+  backend, que usa o Admin SDK.
 
 Para promover o primeiro admin, criar manualmente no console o documento
 `profiles/{uid}` com `role: "admin"`.
@@ -375,18 +375,12 @@ legadas.
 1. Corrigir testes legados do frontend.
 2. Garantir que o catálogo do frontend use os ids de `products` no Firestore.
 3. Migrar `FavoritosService` para a API por usuário.
-4. Escrever e publicar `firestore.rules` coerentes com o acesso do backend.
 5. Implementar catálogo backend/repository em vez de depender só de fixtures.
 
 ### Pedidos e pagamentos
 
-1. Criar `POST /api/orders`.
-2. Validar body com Zod.
-3. Recalcular preços no backend a partir de `products`.
-4. Persistir pedido e itens no Firestore em transação.
-5. Aplicar `idempotency_key`.
-6. Persistir eventos e estados de pagamento.
-7. Integrar Asaas Sandbox somente após os passos anteriores.
+1. Revelar as chaves de ativação ao cliente só depois de `paid`.
+2. Persistir o histórico de eventos de pagamento.
 
 ### Integrações futuras
 
