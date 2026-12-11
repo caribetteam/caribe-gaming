@@ -1,13 +1,34 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { getDb } from '../config/firebase.js';
+import { docIdPattern, loadProductSummaries, nowIso } from '../config/firestore-utils.js';
 import { requireAuth, getAuthenticatedUserId } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 
+const productIdSchema = z.string().regex(docIdPattern);
 const itemSchema = z.object({
-  productId: z.string().uuid(),
+  productId: productIdSchema,
   quantity: z.number().int().positive().max(99),
 });
+
+interface CartItemDoc {
+  user_id: string;
+  product_id: string;
+  quantity: number;
+  updated_at: string;
+}
+
+function cartItems() {
+  return getDb().collection('cart_items');
+}
+
+function cartItemRef(userId: string, productId: string) {
+  return cartItems().doc(`${userId}_${productId}`);
+}
+
+function toResponse(item: CartItemDoc) {
+  return { product_id: item.product_id, quantity: item.quantity, updated_at: item.updated_at };
+}
 
 export const cartRouter = Router();
 cartRouter.use(requireAuth);
@@ -15,16 +36,22 @@ cartRouter.use(requireAuth);
 cartRouter.get('/cart', async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
-    const { data, error } = await getSupabaseAdmin()
-      .from('cart_items')
-      .select('product_id, quantity, updated_at, products(slug, name, image_url, price_cents)')
-      .eq('user_id', userId)
-      .order('updated_at', { ascending: false });
-
-    if (error) {
+    let items;
+    try {
+      const db = getDb();
+      const snapshot = await cartItems().where('user_id', '==', userId).get();
+      const docs = snapshot.docs.map((doc) => doc.data() as CartItemDoc);
+      const products = await loadProductSummaries(
+        db,
+        docs.map((item) => item.product_id),
+      );
+      items = docs
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .map((item) => ({ ...toResponse(item), products: products.get(item.product_id) ?? null }));
+    } catch {
       throw new HttpError(502, 'Não foi possível carregar o carrinho.', 'cart_read_failed');
     }
-    response.json({ items: data });
+    response.json({ items });
   } catch (error) {
     next(error);
   }
@@ -34,23 +61,18 @@ cartRouter.post('/cart/items', async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
     const item = itemSchema.parse(request.body);
-    const { data, error } = await getSupabaseAdmin()
-      .from('cart_items')
-      .upsert(
-        {
-          user_id: userId,
-          product_id: item.productId,
-          quantity: item.quantity,
-        },
-        { onConflict: 'user_id,product_id' },
-      )
-      .select('product_id, quantity, updated_at')
-      .single();
-
-    if (error) {
+    const data: CartItemDoc = {
+      user_id: userId,
+      product_id: item.productId,
+      quantity: item.quantity,
+      updated_at: nowIso(),
+    };
+    try {
+      await cartItemRef(userId, item.productId).set(data);
+    } catch {
       throw new HttpError(400, 'Não foi possível adicionar o item.', 'cart_item_upsert_failed');
     }
-    response.status(201).json({ item: data });
+    response.status(201).json({ item: toResponse(data) });
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, 'Item de carrinho inválido.', 'invalid_cart_item') : error);
   }
@@ -59,23 +81,28 @@ cartRouter.post('/cart/items', async (request, response, next) => {
 cartRouter.patch('/cart/items/:productId', async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
-    const productId = z.string().uuid().parse(request.params['productId']);
+    const productId = productIdSchema.parse(request.params['productId']);
     const { quantity } = z.object({ quantity: z.number().int().positive().max(99) }).parse(request.body);
-    const { data, error } = await getSupabaseAdmin()
-      .from('cart_items')
-      .update({ quantity })
-      .eq('user_id', userId)
-      .eq('product_id', productId)
-      .select('product_id, quantity, updated_at')
-      .maybeSingle();
+    const ref = cartItemRef(userId, productId);
 
-    if (error) {
+    let updated: CartItemDoc | null;
+    try {
+      updated = await getDb().runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) {
+          return null;
+        }
+        const next = { ...(snapshot.data() as CartItemDoc), quantity, updated_at: nowIso() };
+        transaction.set(ref, next);
+        return next;
+      });
+    } catch {
       throw new HttpError(400, 'Não foi possível atualizar o item.', 'cart_item_update_failed');
     }
-    if (!data) {
+    if (!updated) {
       throw new HttpError(404, 'Item não encontrado no carrinho.', 'cart_item_not_found');
     }
-    response.json({ item: data });
+    response.json({ item: toResponse(updated) });
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, 'Item de carrinho inválido.', 'invalid_cart_item') : error);
   }
@@ -84,14 +111,10 @@ cartRouter.patch('/cart/items/:productId', async (request, response, next) => {
 cartRouter.delete('/cart/items/:productId', async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
-    const productId = z.string().uuid().parse(request.params['productId']);
-    const { error } = await getSupabaseAdmin()
-      .from('cart_items')
-      .delete()
-      .eq('user_id', userId)
-      .eq('product_id', productId);
-
-    if (error) {
+    const productId = productIdSchema.parse(request.params['productId']);
+    try {
+      await cartItemRef(userId, productId).delete();
+    } catch {
       throw new HttpError(400, 'Não foi possível remover o item.', 'cart_item_delete_failed');
     }
     response.status(204).send();
@@ -103,8 +126,13 @@ cartRouter.delete('/cart/items/:productId', async (request, response, next) => {
 cartRouter.delete('/cart', async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
-    const { error } = await getSupabaseAdmin().from('cart_items').delete().eq('user_id', userId);
-    if (error) {
+    try {
+      const db = getDb();
+      const snapshot = await cartItems().where('user_id', '==', userId).get();
+      const batch = db.batch();
+      snapshot.docs.forEach((doc) => batch.delete(doc.ref));
+      await batch.commit();
+    } catch {
       throw new HttpError(400, 'Não foi possível limpar o carrinho.', 'cart_clear_failed');
     }
     response.status(204).send();

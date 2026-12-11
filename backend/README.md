@@ -11,7 +11,7 @@ npm run typecheck
 npm run dev
 ```
 
-O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Supabase,
+O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Firebase Admin,
 Asaas ou RAWG configurados. O modo `integrated` valida as credenciais
 necessárias durante a inicialização.
 

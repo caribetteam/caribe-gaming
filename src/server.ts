@@ -19,7 +19,7 @@ app.use(express.json());
 const MP_API = 'https://api.mercadopago.com';
 
 type Pedido = { totalCentavos: number; status: 'pending' | 'paid' | 'failed'; paymentId?: string };
-// DEMO: em memória (some ao reiniciar). Na fase Supabase isso vira a tabela "orders".
+// DEMO: em memória (some ao reiniciar). Depois isso vira a coleção "orders" no Firestore.
 const pedidos = new Map<string, Pedido>();
 
 // Consulta o pagamento NA FONTE e só aceita se pertencer a um pedido nosso

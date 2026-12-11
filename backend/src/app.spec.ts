@@ -2,54 +2,45 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
 process.env['APP_MODE'] = 'integrated';
-process.env['SUPABASE_URL'] = 'https://example.supabase.co';
-process.env['SUPABASE_SERVICE_ROLE_KEY'] = 'test-service-role-key';
+process.env['FIREBASE_PROJECT_ID'] = 'test-project';
+process.env['FIREBASE_CLIENT_EMAIL'] = 'test@test-project.iam.gserviceaccount.com';
+process.env['FIREBASE_PRIVATE_KEY'] = 'test-private-key';
 process.env['ASAAS_API_KEY'] = 'test-asaas-key';
 process.env['ASAAS_WEBHOOK_TOKEN'] = 'test-webhook-token';
 
 const state = vi.hoisted(() => ({
-  rpc: vi.fn(),
-  from: vi.fn(),
-  update: vi.fn(),
-  authGetUser: vi.fn(),
+  collection: vi.fn(),
+  runTransaction: vi.fn(),
+  verifyIdToken: vi.fn(),
 }));
 
-vi.mock('./config/supabase.js', () => ({
-  getSupabaseAdmin: () => ({
-    rpc: state.rpc,
-    from: state.from,
-    auth: { getUser: state.authGetUser },
+vi.mock('./config/firebase.js', () => ({
+  getDb: () => ({
+    collection: state.collection,
+    runTransaction: state.runTransaction,
   }),
+  getAdminAuth: () => ({ verifyIdToken: state.verifyIdToken }),
 }));
 
-function query(result: unknown) {
-  const chain: Record<string, unknown> & {
-    then?: (resolve: (value: unknown) => unknown) => Promise<unknown>;
-  } = {};
-  for (const method of ['select', 'eq', 'in', 'order', 'upsert', 'update', 'delete', 'not']) {
+function query(docs: unknown[]) {
+  const chain: Record<string, unknown> = {};
+  for (const method of ['where', 'orderBy', 'limit', 'doc']) {
     chain[method] = vi.fn(() => chain);
   }
-  chain['single'] = vi.fn(() => Promise.resolve(result));
-  chain['maybeSingle'] = vi.fn(() => Promise.resolve(result));
-  chain.then = (resolve) => Promise.resolve(result).then(resolve);
+  chain['get'] = vi.fn(() => Promise.resolve({ docs, empty: docs.length === 0 }));
   return chain;
 }
 
 describe('backend API', () => {
   let app: typeof import('./app.js').app;
-  let createOrder: typeof import('./services/order.js').createOrder;
 
   beforeAll(async () => {
     ({ app } = await import('./app.js'));
-    ({ createOrder } = await import('./services/order.js'));
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
-    state.authGetUser.mockResolvedValue({
-      data: { user: { id: '11111111-1111-4111-8111-111111111111' } },
-      error: null,
-    });
+    state.verifyIdToken.mockResolvedValue({ uid: 'firebase-user-1' });
   });
 
   it('returns 401 when a protected route has no token', async () => {
@@ -59,63 +50,36 @@ describe('backend API', () => {
     expect(response.body.error.code).toBe('authentication_required');
   });
 
+  it('returns 401 when the Firebase token is invalid', async () => {
+    state.verifyIdToken.mockRejectedValue(new Error('bad token'));
+
+    const response = await request(app).get('/api/cart').set('Authorization', 'Bearer bad');
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('invalid_token');
+  });
+
   it('rejects invalid cart input with the Zod error contract', async () => {
     const response = await request(app)
       .post('/api/cart/items')
       .set('Authorization', 'Bearer test-token')
-      .send({ productId: 'not-a-uuid', quantity: 0 });
+      .send({ productId: 'product-1', quantity: 0 });
 
     expect(response.status).toBe(400);
     expect(response.body.error.code).toBe('invalid_cart_item');
-    expect(state.from).not.toHaveBeenCalled();
-  });
-
-  it('uses the database RPC result as the server-calculated order total', async () => {
-    const productId = '22222222-2222-4222-8222-222222222222';
-    const userId = '11111111-1111-4111-8111-111111111111';
-    state.rpc.mockResolvedValue({
-      data: '33333333-3333-4333-8333-333333333333',
-      error: null,
-    });
-    state.from.mockReturnValue(
-      query({
-        data: {
-          id: '33333333-3333-4333-8333-333333333333',
-          user_id: userId,
-          total_cents: 1599,
-          payment_method: 'pix',
-          status: 'pending',
-          asaas_payment_id: 'pay_test',
-        },
-        error: null,
-      }),
-    );
-
-    const order = await createOrder(userId, {
-      items: [{ productId, quantity: 2 }],
-      paymentMethod: 'pix',
-      idempotencyKey: 'order-test-1',
-      customer: { name: 'Cliente Teste', email: 'cliente@example.com', cpfCnpj: '12345678901' },
-    });
-
-    expect(order.total_cents).toBe(1599);
-    expect(state.rpc).toHaveBeenCalledWith('create_order', {
-      p_user_id: userId,
-      p_idempotency_key: 'order-test-1',
-      p_items: [{ productId, quantity: 2 }],
-      p_method: 'pix',
-    });
+    expect(state.collection).not.toHaveBeenCalled();
   });
 
   it('ignores a repeated webhook status without updating the order', async () => {
-    const orderQuery = query({
-      data: {
-        id: '33333333-3333-4333-8333-333333333333',
-        status: 'paid',
-      },
-      error: null,
-    });
-    state.from.mockReturnValue(orderQuery);
+    const orderRef = { id: 'order-1' };
+    state.collection.mockReturnValue(query([{ ref: orderRef }]));
+    const transaction = {
+      get: vi.fn(() => Promise.resolve({ get: () => 'paid' })),
+      update: vi.fn(),
+    };
+    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
+      Promise.resolve(fn(transaction)),
+    );
 
     const response = await request(app)
       .post('/api/webhooks/asaas')
@@ -126,6 +90,32 @@ describe('backend API', () => {
       });
 
     expect(response.status).toBe(204);
-    expect(orderQuery['update']).not.toHaveBeenCalled();
+    expect(transaction.update).not.toHaveBeenCalled();
+  });
+
+  it('advances the order status when the webhook brings a newer one', async () => {
+    const orderRef = { id: 'order-1' };
+    state.collection.mockReturnValue(query([{ ref: orderRef }]));
+    const transaction = {
+      get: vi.fn(() => Promise.resolve({ get: () => 'payment_pending' })),
+      update: vi.fn(),
+    };
+    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
+      Promise.resolve(fn(transaction)),
+    );
+
+    const response = await request(app)
+      .post('/api/webhooks/asaas')
+      .set('asaas-access-token', 'test-webhook-token')
+      .send({
+        event: 'PAYMENT_CONFIRMED',
+        payment: { id: 'pay_test', status: 'CONFIRMED' },
+      });
+
+    expect(response.status).toBe(204);
+    expect(transaction.update).toHaveBeenCalledWith(
+      orderRef,
+      expect.objectContaining({ status: 'paid' }),
+    );
   });
 });

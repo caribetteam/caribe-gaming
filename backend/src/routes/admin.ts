@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { getAdminAuth, getDb } from '../config/firebase.js';
+import { docIdPattern, docsWithId, nowIso, withId } from '../config/firestore-utils.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/admin.js';
 import { HttpError } from '../middleware/error-handler.js';
 
-const uuidSchema = z.string().uuid();
+const idSchema = z.string().regex(docIdPattern);
 const roleSchema = z.enum(['customer', 'admin']);
 const orderStatusSchema = z.enum([
   'pending',
@@ -41,27 +42,37 @@ const statusRank: Record<z.infer<typeof orderStatusSchema>, number> = {
 export const adminRouter = Router();
 adminRouter.use('/admin', requireAuth, requireAdmin);
 
+type OrderStatus = z.infer<typeof orderStatusSchema>;
+
+async function countUsers(): Promise<number> {
+  let total = 0;
+  let pageToken: string | undefined;
+  do {
+    const page = await getAdminAuth().listUsers(1000, pageToken);
+    total += page.users.length;
+    pageToken = page.pageToken;
+  } while (pageToken);
+  return total;
+}
+
 adminRouter.get('/admin/summary', async (_request, response, next) => {
   try {
-    const supabase = getSupabaseAdmin();
-    const [products, pendingOrders, users] = await Promise.all([
-      supabase.from('products').select('id', { count: 'exact', head: true }).eq('active', true),
-      supabase
-        .from('orders')
-        .select('id', { count: 'exact', head: true })
-        .in('status', ['pending', 'payment_pending']),
-      supabase.from('profiles').select('id', { count: 'exact', head: true }),
-    ]);
-
-    const failed = [products, pendingOrders, users].find((result) => result.error);
-    if (failed?.error) {
+    const db = getDb();
+    let products, pendingOrders, users;
+    try {
+      [products, pendingOrders, users] = await Promise.all([
+        db.collection('products').where('active', '==', true).count().get(),
+        db.collection('orders').where('status', 'in', ['pending', 'payment_pending']).count().get(),
+        countUsers(),
+      ]);
+    } catch {
       throw new HttpError(502, 'Não foi possível carregar o resumo administrativo.', 'admin_summary_failed');
     }
 
     response.json({
-      products: products.count ?? 0,
-      pendingOrders: pendingOrders.count ?? 0,
-      users: users.count ?? 0,
+      products: products.data().count,
+      pendingOrders: pendingOrders.data().count,
+      users,
     });
   } catch (error) {
     next(error);
@@ -70,16 +81,14 @@ adminRouter.get('/admin/summary', async (_request, response, next) => {
 
 adminRouter.get('/admin/products', async (_request, response, next) => {
   try {
-    const { data, error } = await getSupabaseAdmin()
-      .from('products')
-      .select(
-        'id, slug, name, description, image_url, platform, category, steam_app_id, price_cents, currency, active, synced_at, created_at, updated_at',
-      )
-      .order('created_at', { ascending: false });
-    if (error) {
+    let products;
+    try {
+      products = docsWithId<Record<string, unknown>>(await getDb().collection('products').get());
+    } catch {
       throw new HttpError(502, 'Não foi possível carregar os produtos.', 'admin_products_read_failed');
     }
-    response.json({ products: data });
+    products.sort((a, b) => String(b['created_at'] ?? '').localeCompare(String(a['created_at'] ?? '')));
+    response.json({ products });
   } catch (error) {
     next(error);
   }
@@ -88,11 +97,29 @@ adminRouter.get('/admin/products', async (_request, response, next) => {
 adminRouter.post('/admin/products', async (request, response, next) => {
   try {
     const input = productSchema.parse(request.body);
-    const { data, error } = await getSupabaseAdmin().from('products').insert(input).select().single();
-    if (error) {
-      throw new HttpError(400, 'Não foi possível criar o produto.', 'admin_product_create_failed');
+    const now = nowIso();
+    const data = { ...input, created_at: now, updated_at: now };
+    let id: string;
+    try {
+      const db = getDb();
+      // Mantém o slug único, como a constraint do banco anterior.
+      id = await db.runTransaction(async (transaction) => {
+        const existing = await transaction.get(
+          db.collection('products').where('slug', '==', input.slug).limit(1),
+        );
+        if (!existing.empty) {
+          throw new HttpError(409, 'Já existe um produto com este slug.', 'product_slug_conflict');
+        }
+        const ref = db.collection('products').doc();
+        transaction.set(ref, data);
+        return ref.id;
+      });
+    } catch (error) {
+      throw error instanceof HttpError
+        ? error
+        : new HttpError(400, 'Não foi possível criar o produto.', 'admin_product_create_failed');
     }
-    response.status(201).json({ product: data });
+    response.status(201).json({ product: { id, ...data } });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Dados do produto inválidos.', 'invalid_product_request')
@@ -102,24 +129,30 @@ adminRouter.post('/admin/products', async (request, response, next) => {
 
 adminRouter.patch('/admin/products/:id', async (request, response, next) => {
   try {
-    const id = uuidSchema.parse(request.params['id']);
+    const id = idSchema.parse(request.params['id']);
     const input = productPatchSchema.parse(request.body);
     if (Object.keys(input).length === 0) {
       throw new HttpError(400, 'Informe ao menos um campo para atualizar.', 'empty_product_update');
     }
-    const { data, error } = await getSupabaseAdmin()
-      .from('products')
-      .update(input)
-      .eq('id', id)
-      .select()
-      .maybeSingle();
-    if (error) {
+    const ref = getDb().collection('products').doc(id);
+    let product;
+    try {
+      product = await getDb().runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) {
+          return null;
+        }
+        const changes = { ...input, updated_at: nowIso() };
+        transaction.update(ref, changes);
+        return { ...withId<Record<string, unknown>>(snapshot), ...changes };
+      });
+    } catch {
       throw new HttpError(400, 'Não foi possível atualizar o produto.', 'admin_product_update_failed');
     }
-    if (!data) {
+    if (!product) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
-    response.json({ product: data });
+    response.json({ product });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Dados do produto inválidos.', 'invalid_product_request')
@@ -129,20 +162,25 @@ adminRouter.patch('/admin/products/:id', async (request, response, next) => {
 
 adminRouter.delete('/admin/products/:id', async (request, response, next) => {
   try {
-    const id = uuidSchema.parse(request.params['id']);
-    const { data, error } = await getSupabaseAdmin()
-      .from('products')
-      .update({ active: false })
-      .eq('id', id)
-      .select('id, active')
-      .maybeSingle();
-    if (error) {
+    const id = idSchema.parse(request.params['id']);
+    const ref = getDb().collection('products').doc(id);
+    let found: boolean;
+    try {
+      found = await getDb().runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) {
+          return false;
+        }
+        transaction.update(ref, { active: false, updated_at: nowIso() });
+        return true;
+      });
+    } catch {
       throw new HttpError(400, 'Não foi possível desativar o produto.', 'admin_product_delete_failed');
     }
-    if (!data) {
+    if (!found) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
-    response.json({ product: data });
+    response.json({ product: { id, active: false } });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Produto inválido.', 'invalid_product_id')
@@ -152,14 +190,24 @@ adminRouter.delete('/admin/products/:id', async (request, response, next) => {
 
 adminRouter.get('/admin/orders', async (_request, response, next) => {
   try {
-    const { data, error } = await getSupabaseAdmin()
-      .from('orders')
-      .select('id, user_id, status, total_cents, payment_method, asaas_payment_id, created_at, updated_at')
-      .order('created_at', { ascending: false });
-    if (error) {
+    let orders;
+    try {
+      orders = docsWithId<Record<string, unknown>>(
+        await getDb().collection('orders').orderBy('created_at', 'desc').get(),
+      ).map((order) => ({
+        id: order.id,
+        user_id: order['user_id'],
+        status: order['status'],
+        total_cents: order['total_cents'],
+        payment_method: order['payment_method'],
+        asaas_payment_id: order['asaas_payment_id'] ?? null,
+        created_at: order['created_at'],
+        updated_at: order['updated_at'],
+      }));
+    } catch {
       throw new HttpError(502, 'Não foi possível carregar os pedidos.', 'admin_orders_read_failed');
     }
-    response.json({ orders: data });
+    response.json({ orders });
   } catch (error) {
     next(error);
   }
@@ -167,34 +215,30 @@ adminRouter.get('/admin/orders', async (_request, response, next) => {
 
 adminRouter.patch('/admin/orders/:id/status', async (request, response, next) => {
   try {
-    const id = uuidSchema.parse(request.params['id']);
+    const id = idSchema.parse(request.params['id']);
     const status = orderStatusSchema.parse(request.body?.status);
-    const supabase = getSupabaseAdmin();
-    const { data: current, error: readError } = await supabase
-      .from('orders')
-      .select('id, status')
-      .eq('id', id)
-      .maybeSingle<{ id: string; status: z.infer<typeof orderStatusSchema> }>();
-    if (readError) {
-      throw new HttpError(502, 'Não foi possível localizar o pedido.', 'admin_order_read_failed');
+    const ref = getDb().collection('orders').doc(id);
+    let order;
+    try {
+      order = await getDb().runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) {
+          throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+        }
+        const currentStatus = snapshot.get('status') as OrderStatus;
+        if (statusRank[status] < statusRank[currentStatus]) {
+          throw new HttpError(409, 'Não é permitido regredir o status do pedido.', 'order_status_regression');
+        }
+        const changes = { status, updated_at: nowIso() };
+        transaction.update(ref, changes);
+        return { ...withId<Record<string, unknown>>(snapshot), ...changes };
+      });
+    } catch (error) {
+      throw error instanceof HttpError
+        ? error
+        : new HttpError(502, 'Não foi possível atualizar o pedido.', 'admin_order_update_failed');
     }
-    if (!current) {
-      throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
-    }
-    if (statusRank[status] < statusRank[current.status]) {
-      throw new HttpError(409, 'Não é permitido regredir o status do pedido.', 'order_status_regression');
-    }
-    const { data, error } = await supabase
-      .from('orders')
-      .update({ status })
-      .eq('id', id)
-      .eq('status', current.status)
-      .select()
-      .single();
-    if (error) {
-      throw new HttpError(409, 'O pedido foi alterado; tente novamente.', 'order_update_conflict');
-    }
-    response.json({ order: data });
+    response.json({ order });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Status ou pedido inválido.', 'invalid_order_status')
@@ -204,19 +248,30 @@ adminRouter.patch('/admin/orders/:id/status', async (request, response, next) =>
 
 adminRouter.get('/admin/users', async (_request, response, next) => {
   try {
-    const supabase = getSupabaseAdmin();
-    const [{ data: profiles, error: profilesError }, { data: authUsers, error: authError }] =
-      await Promise.all([
-        supabase.from('profiles').select('id, display_name, role, created_at, updated_at').order('created_at', { ascending: false }),
-        supabase.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+    let users;
+    try {
+      const [authUsers, profiles] = await Promise.all([
+        getAdminAuth().listUsers(1000),
+        getDb().collection('profiles').get(),
       ]);
-    if (profilesError || authError) {
+      const profilesById = new Map(profiles.docs.map((doc) => [doc.id, doc.data()]));
+      users = authUsers.users
+        .map((user) => {
+          const profile = profilesById.get(user.uid) ?? {};
+          return {
+            id: user.uid,
+            display_name: user.displayName ?? profile['display_name'] ?? null,
+            email: user.email ?? null,
+            role: (profile['role'] as 'customer' | 'admin' | undefined) ?? 'customer',
+            created_at: new Date(user.metadata.creationTime).toISOString(),
+            updated_at: profile['updated_at'] ?? new Date(user.metadata.creationTime).toISOString(),
+          };
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    } catch {
       throw new HttpError(502, 'Não foi possível carregar os usuários.', 'admin_users_read_failed');
     }
-    const emails = new Map(authUsers.users.map((user) => [user.id, user.email ?? null]));
-    response.json({
-      users: profiles.map((profile) => ({ ...profile, email: emails.get(profile.id) ?? null })),
-    });
+    response.json({ users });
   } catch (error) {
     next(error);
   }
@@ -224,24 +279,28 @@ adminRouter.get('/admin/users', async (_request, response, next) => {
 
 adminRouter.patch('/admin/users/:id/role', async (request, response, next) => {
   try {
-    const id = uuidSchema.parse(request.params['id']);
+    const id = idSchema.parse(request.params['id']);
     const role = roleSchema.parse(request.body?.role);
     if (id === getAuthenticatedUserId(request) && role !== 'admin') {
       throw new HttpError(409, 'Você não pode remover a própria autorização administrativa.', 'self_demotion_forbidden');
     }
-    const { data, error } = await getSupabaseAdmin()
-      .from('profiles')
-      .update({ role })
-      .eq('id', id)
-      .select('id, display_name, role, updated_at')
-      .maybeSingle();
-    if (error) {
-      throw new HttpError(400, 'Não foi possível atualizar o perfil.', 'admin_user_role_update_failed');
-    }
-    if (!data) {
+
+    let authUser;
+    try {
+      authUser = await getAdminAuth().getUser(id);
+    } catch {
       throw new HttpError(404, 'Usuário não encontrado.', 'user_not_found');
     }
-    response.json({ user: data });
+
+    const updated_at = nowIso();
+    try {
+      await getDb().collection('profiles').doc(id).set({ role, updated_at }, { merge: true });
+    } catch {
+      throw new HttpError(400, 'Não foi possível atualizar o perfil.', 'admin_user_role_update_failed');
+    }
+    response.json({
+      user: { id, display_name: authUser.displayName ?? null, role, updated_at },
+    });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Perfil inválido.', 'invalid_user_role')

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { getDb } from '../config/firebase.js';
+import { nowIso } from '../config/firestore-utils.js';
 import { HttpError } from '../middleware/error-handler.js';
 const webhookSchema = z.object({
     event: z.string().min(1),
@@ -50,25 +51,35 @@ webhooksRouter.post('/webhooks/asaas', async (request, response, next) => {
             response.status(204).send();
             return;
         }
-        const supabase = getSupabaseAdmin();
-        const { data: order, error: orderError } = await supabase
-            .from('orders')
-            .select('id, status')
-            .eq('asaas_payment_id', payload.payment.id)
-            .maybeSingle();
-        if (orderError) {
+        const db = getDb();
+        let orderRef;
+        try {
+            const snapshot = await db
+                .collection('orders')
+                .where('asaas_payment_id', '==', payload.payment.id)
+                .limit(1)
+                .get();
+            orderRef = snapshot.docs[0]?.ref;
+        }
+        catch {
             throw new HttpError(502, 'Não foi possível localizar o pedido.', 'webhook_order_lookup_failed');
         }
-        if (!order || (statusRank[nextStatus] ?? 0) <= (statusRank[order.status] ?? 0)) {
+        if (!orderRef) {
             response.status(204).send();
             return;
         }
-        const { error: updateError } = await supabase
-            .from('orders')
-            .update({ status: nextStatus })
-            .eq('id', order.id)
-            .eq('status', order.status);
-        if (updateError) {
+        try {
+            // Transação: só avança o status se ninguém alterou o pedido no meio do caminho.
+            await db.runTransaction(async (transaction) => {
+                const current = await transaction.get(orderRef);
+                const currentStatus = current.get('status');
+                if ((statusRank[nextStatus] ?? 0) <= (statusRank[currentStatus ?? ''] ?? 0)) {
+                    return;
+                }
+                transaction.update(orderRef, { status: nextStatus, updated_at: nowIso() });
+            });
+        }
+        catch {
             throw new HttpError(502, 'Não foi possível atualizar o pedido.', 'webhook_order_update_failed');
         }
         response.status(204).send();

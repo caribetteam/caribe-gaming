@@ -1,8 +1,8 @@
 # Caribe Gaming — contexto técnico
 
 Documento de referência para agentes e colaboradores. Descreve o estado real
-do repositório em 2026-11-03 e consolida as decisões tomadas durante a
-migração de Firebase para Supabase.
+do repositório em 2026-12-11. O Supabase foi removido do projeto: autenticação
+e dados usam Firebase (Auth + Firestore) no frontend e Firebase Admin no backend.
 
 ## 1. Resumo executivo
 
@@ -11,26 +11,26 @@ O frontend é Angular standalone com SSR/prerendering. O backend é uma API
 Express/TypeScript recém-criada para centralizar autenticação de negócio,
 carrinho, favoritos, catálogo administrativo, pedidos e integrações externas.
 
-O projeto está em migração:
+Arquitetura:
 
 ```text
-Estado desejado:
 Angular standalone + SSR
-        ↓
+        ↓  (Firebase ID token no header Authorization)
 Express + TypeScript
         ↓
-Supabase Auth + PostgreSQL + RLS
+Firebase Auth + Firestore (via firebase-admin)
         ↓
 Asaas Sandbox / RAWG / Steam
 ```
 
-O estado atual ainda é híbrido:
+Estado atual:
 
 ```text
-Frontend → Supabase Auth
-Frontend → Backend → Supabase (carrinho parcialmente)
-Frontend → localStorage (catálogo e favoritos)
-Frontend → fixtures locais (produtos)
+Frontend → Firebase Auth
+Frontend → Firestore (carrinho em carrinhos/{uid})
+Frontend → Backend → Firestore (admin, pedidos)
+Frontend → localStorage (favoritos)
+Frontend → fixtures locais / Steam (catálogo)
 ```
 
 Não considerar o projeto pronto para produção apenas porque o build passa.
@@ -39,16 +39,15 @@ Não considerar o projeto pronto para produção apenas porque o build passa.
 
 - Implementar em etapas pequenas, independentes e com commits descritivos.
 - Não colocar segredos no Angular ou no Git.
-- A chave `publishable`/anon do Supabase pode estar no frontend.
-- `SUPABASE_SERVICE_ROLE_KEY`, `ASAAS_API_KEY`,
+- A configuração web do Firebase (`environment.firebase`) pode estar no frontend.
+- `FIREBASE_PRIVATE_KEY` (service account), `ASAAS_API_KEY`,
   `ASAAS_WEBHOOK_TOKEN`, `RAWG_API_KEY` e equivalentes ficam somente no backend.
 - Não confiar em preço ou total enviados pelo frontend.
 - Não usar e-mail fixo para identificar administradores.
 - Não usar sincronização destrutiva de carrinho (`delete` global seguido de
   `insert`).
 - Não conectar Asaas, RAWG ou outros serviços reais antes de validar o modo
-  local, autenticação, RLS e pedidos.
-- Não editar migrations já aplicadas; criar migrations incrementais.
+  local, autenticação, regras do Firestore e pedidos.
 - O endereço de cobrança não deve ser solicitado no checkout inicial, salvo
   quando o fluxo de pagamento exigir.
 - Componentes antigos de produto podem permanecer por compatibilidade, mas não
@@ -81,8 +80,7 @@ backend/
     middleware/
     routes/
     types/
-supabase/
-  migrations/
+  scripts/        (seed do Firestore)
 docs/
 ```
 
@@ -91,43 +89,33 @@ Arquivos principais:
 - `src/app/app.config.ts`: configuração standalone; fornece router, hydration
   e `HttpClient`.
 - `src/app/app.routes.ts`: rotas públicas, checkout/perfil protegidos e admin.
-- `src/app/core/services/supabase.service.ts`: cliente Supabase público do
-  frontend, criado sob demanda.
-- `src/app/core/services/auth.ts`: autenticação Supabase.
+- `src/app/core/services/auth.ts`: autenticação Firebase.
 - `src/app/core/facades/carrinho.facade.ts`: estado local do carrinho e
-  sincronização incremental com a API.
+  sincronização com o Firestore (`carrinhos/{uid}`).
 - `src/app/core/services/favoritos.service.ts`: ainda baseado em
   `localStorage`.
 - `src/app/core/services/produtos.service.ts`: catálogo temporário estático.
 - `backend/src/config/env.ts`: validação de ambiente e modos `local`/`integrated`.
-- `backend/src/config/supabase.ts`: cliente Supabase com service role no
-  backend, criado apenas quando configurado.
-- `backend/src/middleware/auth.ts`: validação de Bearer token pelo Supabase.
-- `backend/src/routes/cart.ts`: API atômica do carrinho.
-- `backend/src/routes/favorites.ts`: API de favoritos.
-- `supabase/migrations/20261103030000_initial_schema.sql`: schema inicial e RLS.
+- `backend/src/config/firebase.ts`: Firebase Admin (Auth + Firestore) no
+  backend, inicializado apenas quando configurado.
+- `backend/src/middleware/auth.ts`: validação do Firebase ID token
+  (`verifyIdToken`).
+- `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
+- `backend/src/routes/cart.ts`: API do carrinho (coleção `cart_items`).
+- `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
+- `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
 
 ## 4. Frontend atual
 
-### 4.1 Ambiente e Supabase
+### 4.1 Ambiente e Firebase
 
-O projeto Supabase configurado é `xffraooahgrezxbpevbc.supabase.co`. A URL e
-a chave pública estão em
-[src/environments/environment.ts](../src/environments/environment.ts).
+O projeto Firebase é `caribe-gaming`. A configuração web pública está em
+[src/environments/environment.ts](../src/environments/environment.ts)
+(`environment.firebase`) e é registrada em `app.config.ts`
+(`provideFirebaseApp`, `provideAuth`, `provideFirestore`).
 
 Não copiar valores de ambiente para documentação externa. Nunca adicionar a
-service role key nesse arquivo.
-
-O frontend usa:
-
-```ts
-environment.supabase.url
-environment.supabase.anonKey
-```
-
-O serviço lança erro explícito quando a configuração está ausente. Em SSR,
-o serviço de autenticação captura a ausência de configuração e registra erro;
-isso permite o build local antes de configurar o ambiente.
+chave privada da service account nesse arquivo.
 
 ### 4.2 Autenticação
 
@@ -136,45 +124,30 @@ Implementada em `src/app/core/services/auth.ts`:
 - login por e-mail/senha;
 - Google OAuth;
 - recuperação de senha;
-- cadastro com `display_name`;
+- cadastro com `displayName`;
 - logout;
 - atualização do nome;
 - leitura de sessão;
-- obtenção do access token para chamadas ao backend.
+- obtenção do Firebase ID token para chamadas ao backend
+  (`backend-auth.interceptor.ts`).
 
 `AuthFacade` expõe o usuário atual e considera admin somente quando
 `role === 'admin'`. Os guards usam `AuthService`; não devem voltar a consultar
 um e-mail fixo.
 
-Observação: o role real deve ser confiável no banco/perfil. Metadata de usuário
+Observação: o role real deve ser confiável no perfil (`profiles/{uid}` no
+Firestore, gravado só pelo backend). Metadata de usuário
 no token não deve ser a única fonte de autorização para operações administrativas.
 
 ### 4.3 Carrinho
 
 `CarrinhoService` mantém estado reativo e `localStorage` para UX local.
-`CarrinhoFacade`:
+`CarrinhoFacade` sincroniza o carrinho do usuário logado diretamente com o
+documento `carrinhos/{uid}` do Firestore (mescla local + nuvem ao logar).
 
-- carrega o carrinho da API após login;
-- adiciona item por `POST /api/cart/items`;
-- altera quantidade por fluxo incremental;
-- remove item por `DELETE /api/cart/items/:productId`;
-- limpa por `DELETE /api/cart`;
-- envia Bearer token obtido do Supabase;
-- não envia itens com IDs que não sejam UUID.
-
-Limitações atuais:
-
-- o catálogo local usa IDs numéricos, incompatíveis com `products.id` UUID;
-- falhas de sincronização ficam no estado local e são registradas no console;
-- não há interceptor HTTP central para anexar token;
-- não há estratégia de retry, fila offline, merge por `updated_at` ou resolução
-  de conflito entre dispositivos;
-- o endpoint `PATCH /api/cart/items/:productId` existe no backend, mas o
-  facade ainda não o usa diretamente em todos os fluxos.
-
-Próxima correção recomendada: mapear o catálogo para UUIDs reais do Supabase ou
-criar um adapter de catálogo que preserve uma chave estável, depois extrair um
-cliente de API compartilhado.
+O backend também expõe `/api/cart` (coleção `cart_items`), mas o frontend não
+o consome hoje. Escolher uma única fonte de verdade antes de evoluir o
+carrinho.
 
 ### 4.4 Favoritos
 
@@ -215,14 +188,14 @@ Rotas existentes:
 O checkout ainda precisa ser alinhado completamente à API de pedidos,
 idempotência, validação server-side e status de pagamento.
 
-O painel administrativo ainda usa serviços/mock em partes. O role deve ser
-resolvido pelo perfil/RLS/backend, nunca por e-mail hardcoded.
+O painel administrativo consome `/api/admin/*`. O role é resolvido pelo
+backend a partir de `profiles/{uid}`, nunca por e-mail hardcoded.
 
 ## 5. Backend atual
 
 ### 5.1 Execução
 
-O backend usa Express 5, TypeScript strict, Zod, CORS e Supabase JS.
+O backend usa Express 5, TypeScript strict, Zod, CORS e firebase-admin.
 
 ```bash
 cd backend
@@ -239,14 +212,17 @@ npm run dev       tsx watch src/server.ts
 npm run build     tsc -p tsconfig.json
 npm run start     node dist/server.js
 npm run typecheck tsc -p tsconfig.json --noEmit
+npm run test      vitest run
+npm run seed:products  grava o catálogo inicial no Firestore
 ```
 
 `APP_MODE=local` é o padrão e permite iniciar sem credenciais externas.
 `APP_MODE=integrated` exige:
 
 ```text
-SUPABASE_URL
-SUPABASE_SERVICE_ROLE_KEY
+FIREBASE_PROJECT_ID
+FIREBASE_CLIENT_EMAIL
+FIREBASE_PRIVATE_KEY   (da service account; "\n" escapado é aceito)
 ASAAS_API_KEY
 ASAAS_WEBHOOK_TOKEN
 ```
@@ -267,22 +243,28 @@ DELETE /api/cart
 GET    /api/favorites
 POST   /api/favorites
 DELETE /api/favorites/:productId
+
+GET    /api/products
+GET    /api/products/:slug
+POST   /api/orders
+POST   /api/webhooks/asaas
+/api/admin/*   (summary, products, orders, users)
 ```
 
-Carrinho e favoritos exigem:
+Rotas protegidas exigem:
 
 ```http
-Authorization: Bearer <supabase-access-token>
+Authorization: Bearer <firebase-id-token>
 ```
 
-O middleware consulta `supabase.auth.getUser(token)`. Sem token, a resposta é
+O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta é
 `401 authentication_required`; token inválido resulta em `401 invalid_token`.
 
 Payload de item de carrinho:
 
 ```json
 {
-  "productId": "uuid",
+  "productId": "<id do documento em products>",
   "quantity": 1
 }
 ```
@@ -302,49 +284,37 @@ integração.
 O backend desabilita `x-powered-by`, limita JSON a 100 KB e configura CORS a
 partir de `CORS_ORIGINS`.
 
-## 6. Banco Supabase
+## 6. Firestore
 
-A migration inicial cria:
-
-```text
-profiles
-products
-cart_items
-favorites
-orders
-order_items
-```
-
-Enums:
+Coleções usadas pelo backend:
 
 ```text
-user_role: customer | admin
-order_status: pending | payment_pending | paid | failed | cancelled | completed
+profiles      {uid} → role ('customer' | 'admin'), updated_at
+products      slug, name, price_cents, currency, active, steam_app_id, ...
+cart_items    {uid}_{productId} → user_id, product_id, quantity, updated_at
+favorites     {uid}_{productId} → user_id, product_id, created_at
+orders        user_id, status, total_cents, payment_method, asaas_payment_id, ...
 ```
+
+Usada pelo frontend: `carrinhos/{uid}`.
+
+Status de pedido:
+`pending | payment_pending | paid | failed | cancelled | completed`
+(o backend nunca regride o status; atualizações usam transação).
 
 Regras principais:
 
-- `cart_items` tem chave primária composta `(user_id, product_id)`;
-- `favorites` tem chave primária composta `(user_id, product_id)`;
-- `orders` tem unicidade `(user_id, idempotency_key)`;
-- preços são armazenados em centavos;
-- produtos possuem `active`, `slug`, `steam_app_id` e preço em centavos;
-- profiles são criados por trigger após `auth.users`;
-- todas as tabelas de negócio têm RLS habilitado;
-- usuários veem/modificam apenas seus dados;
-- produtos ativos podem ser lidos publicamente;
-- administradores podem gerenciar produtos e atualizar pedidos.
+- preços em centavos;
+- slug de produto único (checado em transação na criação pelo admin);
+- consultas evitam índices compostos: filtram no Firestore e ordenam em memória
+  (exceto `orders` ordenado por `created_at`);
+- as regras de segurança do Firestore (`firestore.rules`) devem impedir que o
+  cliente grave `profiles`, `products` e `orders`; o backend usa Admin SDK.
 
-Antes de aplicar em ambiente remoto:
+Para promover o primeiro admin, criar manualmente no console o documento
+`profiles/{uid}` com `role: "admin"`.
 
-1. revisar compatibilidade com migrations já aplicadas;
-2. confirmar se os tipos/enums ainda não existem;
-3. aplicar via Supabase CLI;
-4. testar RLS com usuário comum, usuário sem sessão e admin;
-5. inserir/validar produtos com UUIDs reais;
-6. nunca usar service role no browser.
-
-## 7. Histórico das decisões desta sessão
+## 7. Histórico das decisões
 
 1. O handoff inicial descrevia uma arquitetura Supabase/backend, mas a
    inspeção encontrou o repositório real ainda baseado em Firebase/Firestore,
@@ -370,6 +340,11 @@ caa4199 chore: configure supabase frontend project
 O primeiro commit incluiu artefatos gerados por engano; o commit seguinte os
 removeu do índice e adicionou `backend/.gitignore`.
 
+10. Em 2026-12-11 o Supabase foi removido de todo o projeto: o frontend já
+    tinha voltado para Firebase Auth/Firestore, e o backend passou a usar
+    firebase-admin (verificação de ID token + Firestore). As migrations SQL
+    foram removidas; o catálogo do seed virou `backend/scripts/products.seed.json`.
+
 ## 8. Validações conhecidas
 
 Passaram após a migração:
@@ -388,7 +363,7 @@ A suíte completa do Vitest possui falhas legadas, principalmente testes que
 assumem a configuração Firebase anterior, templates/seletores antigos e
 dependência de artefatos `dist`. Um teste focado do carrinho falha porque não
 encontra o seletor `.btn-acao.btn-principal`; isso é uma pendência de teste/UI,
-não uma validação de integração Supabase.
+não uma validação de integração com o banco.
 
 Não declarar a suíte estável até corrigir os testes e remover dependências
 legadas.
@@ -397,20 +372,18 @@ legadas.
 
 ### Prioridade alta
 
-1. Corrigir testes legados para a arquitetura Supabase/standalone.
-2. Remover referências de teste a Firebase que não sejam mocks intencionais.
-3. Garantir que o catálogo tenha IDs UUID correspondentes a `products`.
-4. Migrar `FavoritosService` para a API por usuário.
-5. Criar interceptor HTTP para o Bearer token.
-6. Validar a migration e RLS no projeto Supabase remoto.
-7. Implementar catálogo backend/repository em vez de depender só de fixtures.
+1. Corrigir testes legados do frontend.
+2. Garantir que o catálogo do frontend use os ids de `products` no Firestore.
+3. Migrar `FavoritosService` para a API por usuário.
+4. Escrever e publicar `firestore.rules` coerentes com o acesso do backend.
+5. Implementar catálogo backend/repository em vez de depender só de fixtures.
 
 ### Pedidos e pagamentos
 
 1. Criar `POST /api/orders`.
 2. Validar body com Zod.
 3. Recalcular preços no backend a partir de `products`.
-4. Usar transação/RPC para pedido e itens.
+4. Persistir pedido e itens no Firestore em transação.
 5. Aplicar `idempotency_key`.
 6. Persistir eventos e estados de pagamento.
 7. Integrar Asaas Sandbox somente após os passos anteriores.
@@ -430,13 +403,11 @@ Antes de editar:
 - verificar `git status`;
 - não tocar nos diretórios não relacionados criados por ferramentas locais;
 - ler este documento e os arquivos reais;
-- confirmar se há migration remota já aplicada;
 - não assumir que o handoff histórico representa o estado atual.
 
 Ao alterar:
 
 - fazer uma etapa funcional por vez;
-- criar migration incremental em vez de editar migration aplicada;
 - manter segredos fora do frontend e do Git;
 - preservar validação explícita e mensagens de erro;
 - atualizar este documento somente quando uma decisão/arquitetura mudar;

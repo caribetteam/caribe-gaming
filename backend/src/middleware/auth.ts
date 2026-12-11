@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { env } from '../config/env.js';
-import { getSupabaseAdmin } from '../config/supabase.js';
+import { getAdminAuth } from '../config/firebase.js';
 import { HttpError } from './error-handler.js';
 
 export async function requireAuth(request: Request, _response: Response, next: NextFunction) {
@@ -26,13 +26,16 @@ export async function requireAuth(request: Request, _response: Response, next: N
   }
 
   try {
-    const { data, error } = await getSupabaseAdmin().auth.getUser(token);
-    if (error || !data.user) {
+    const auth = getAdminAuth();
+    let decoded;
+    try {
+      decoded = await auth.verifyIdToken(token);
+    } catch {
       next(new HttpError(401, 'Token de autenticação inválido.', 'invalid_token'));
       return;
     }
 
-    request.userId = data.user.id;
+    request.userId = decoded.uid;
     next();
   } catch (error) {
     next(error);
