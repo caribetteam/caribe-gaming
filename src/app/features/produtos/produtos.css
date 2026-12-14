@@ -623,31 +623,38 @@
 }
 
 /* nem a reserva carregou: cartão com o nome do jogo (em vez do ícone de imagem quebrada) */
+/* nem a reserva carregou: cartão com a caveira pixelada e o nome do jogo, tudo DENTRO do card.
+   (antes o card passava da borda porque o padding somava na largura de 100%; o box-sizing resolve) */
+.card-imagem,
+.card-imagem.sem-imagem {
+  box-sizing: border-box;
+}
+
 .card-imagem.sem-imagem {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 14px;
   padding: 14px;
   text-align: center;
   background: linear-gradient(160deg, #1b3a5c, #0a1626);
 }
 
+/* caveira pixelada (SVG embutido, sem depender de arquivo) */
 .card-imagem.sem-imagem::before {
-  content: '🏴‍☠️';
-  position: absolute;
-  top: 38%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 2.2rem;
-  opacity: 0.85;
+  content: '';
+  flex-shrink: 0;
+  width: 58px;
+  aspect-ratio: 27 / 23;
+  background: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2027%2023'%20shape-rendering='crispEdges'%3E%3Cpath%20fill='%23ffffff'%20d='M4%202h2v1h-2zM21%202h2v1h-2zM3%203h3v1h-3zM21%203h3v1h-3zM1%204h5v1h-5zM11%204h6v1h-6zM21%204h5v1h-5zM2%205h5v1h-5zM10%205h8v1h-8zM20%205h5v1h-5zM4%206h2v1h-2zM9%206h10v1h-10zM21%206h2v1h-2zM8%207h12v1h-12zM7%208h14v1h-14zM7%209h14v1h-14zM7%2010h14v1h-14zM7%2011h1v1h-1zM12%2011h3v1h-3zM19%2011h2v1h-2zM7%2012h3v1h-3zM12%2012h1v1h-1zM14%2012h1v1h-1zM17%2012h4v1h-4zM8%2013h2v1h-2zM12%2013h1v1h-1zM14%2013h1v1h-1zM17%2013h3v1h-3zM9%2014h10v1h-10zM5%2015h2v1h-2zM10%2015h8v1h-8zM20%2015h2v1h-2zM4%2016h4v1h-4zM12%2016h1v1h-1zM14%2016h1v1h-1zM16%2016h1v1h-1zM19%2016h4v1h-4zM2%2017h5v1h-5zM12%2017h1v1h-1zM14%2017h1v1h-1zM16%2017h1v1h-1zM20%2017h5v1h-5zM1%2018h5v1h-5zM12%2018h1v1h-1zM14%2018h1v1h-1zM16%2018h1v1h-1zM21%2018h5v1h-5zM3%2019h3v1h-3zM21%2019h3v1h-3zM4%2020h2v1h-2zM21%2020h2v1h-2z'/%3E%3Cpath%20fill='%23b0b3b4'%20d='M4%201h2v1h-2zM21%201h2v1h-2zM3%202h1v1h-1zM23%202h1v1h-1zM1%203h2v1h-2zM24%203h2v1h-2zM6%204h1v1h-1zM10%204h1v1h-1zM20%204h1v1h-1zM9%205h1v1h-1zM8%206h1v1h-1zM7%207h1v1h-1zM6%208h1v1h-1zM6%209h1v1h-1zM6%2010h1v1h-1zM6%2011h1v1h-1zM6%2012h1v1h-1zM7%2013h1v1h-1zM8%2014h1v1h-1zM9%2015h1v1h-1zM10%2016h1v1h-1zM7%2017h1v1h-1zM10%2017h1v1h-1zM19%2017h1v1h-1zM6%2018h1v1h-1zM10%2018h1v1h-1zM20%2018h1v1h-1zM1%2019h2v1h-2zM10%2019h1v1h-1zM12%2019h1v1h-1zM14%2019h1v1h-1zM16%2019h1v1h-1zM24%2019h2v1h-2zM3%2020h1v1h-1zM23%2020h1v1h-1zM4%2021h2v1h-2zM21%2021h2v1h-2z'/%3E%3Cpath%20fill='%231f2124'%20d='M3%200h4v1h-4zM20%200h4v1h-4zM2%201h2v1h-2zM6%201h1v1h-1zM20%201h1v1h-1zM23%201h2v1h-2zM0%202h3v1h-3zM6%202h1v1h-1zM20%202h1v1h-1zM24%202h3v1h-3zM0%203h1v1h-1zM6%203h2v1h-2zM9%203h9v1h-9zM19%203h2v1h-2zM26%203h1v1h-1zM0%204h1v1h-1zM7%204h3v1h-3zM17%204h3v1h-3zM26%204h1v1h-1zM0%205h2v1h-2zM7%205h2v1h-2zM18%205h2v1h-2zM25%205h2v1h-2zM1%206h3v1h-3zM6%206h2v1h-2zM19%206h2v1h-2zM23%206h3v1h-3zM3%207h4v1h-4zM20%207h4v1h-4zM4%208h2v1h-2zM21%208h2v1h-2zM5%209h1v1h-1zM21%209h1v1h-1zM5%2010h1v1h-1zM21%2010h1v1h-1zM5%2011h1v1h-1zM8%2011h4v1h-4zM15%2011h4v1h-4zM21%2011h1v1h-1zM5%2012h1v1h-1zM10%2012h2v1h-2zM13%2012h1v1h-1zM15%2012h2v1h-2zM21%2012h1v1h-1zM5%2013h2v1h-2zM10%2013h2v1h-2zM13%2013h1v1h-1zM15%2013h2v1h-2zM20%2013h2v1h-2zM4%2014h4v1h-4zM19%2014h4v1h-4zM3%2015h2v1h-2zM7%2015h2v1h-2zM18%2015h2v1h-2zM22%2015h2v1h-2zM1%2016h3v1h-3zM8%2016h2v1h-2zM11%2016h1v1h-1zM13%2016h1v1h-1zM15%2016h1v1h-1zM17%2016h2v1h-2zM23%2016h3v1h-3zM0%2017h2v1h-2zM8%2017h2v1h-2zM11%2017h1v1h-1zM13%2017h1v1h-1zM15%2017h1v1h-1zM17%2017h2v1h-2zM25%2017h2v1h-2zM0%2018h1v1h-1zM7%2018h3v1h-3zM11%2018h1v1h-1zM13%2018h1v1h-1zM15%2018h1v1h-1zM17%2018h3v1h-3zM26%2018h1v1h-1zM0%2019h1v1h-1zM6%2019h2v1h-2zM9%2019h1v1h-1zM11%2019h1v1h-1zM13%2019h1v1h-1zM15%2019h1v1h-1zM17%2019h1v1h-1zM19%2019h2v1h-2zM26%2019h1v1h-1zM0%2020h3v1h-3zM6%2020h1v1h-1zM9%2020h9v1h-9zM20%2020h1v1h-1zM24%2020h3v1h-3zM2%2021h2v1h-2zM6%2021h1v1h-1zM20%2021h1v1h-1zM23%2021h2v1h-2zM3%2022h4v1h-4zM20%2022h4v1h-4z'/%3E%3C/svg%3E") center / contain no-repeat;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 8px rgba(79, 195, 232, 0.35));
 }
 
 .card-imagem.sem-imagem::after {
   content: attr(data-nome);
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  top: 52%;
+  max-width: 100%;
   font-size: 0.85rem;
   font-weight: 800;
   line-height: 1.25;
@@ -656,6 +663,7 @@
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 /* 3) Pesquisa, erro e carregando */
