@@ -21,7 +21,7 @@ export interface ProductSummary {
   slug: string;
   name: string;
   image_url: string | null;
-  price_cents: number;
+  price_cents_override: number | null;
 }
 
 /** Busca slug/nome/imagem/preço dos produtos referenciados (equivalente ao join `products(...)`). */
@@ -44,7 +44,7 @@ export async function loadProductSummaries(
             slug: data['slug'],
             name: data['name'],
             image_url: data['image_url'] ?? null,
-            price_cents: data['price_cents'],
+            price_cents_override: data['price_cents_override'] ?? null,
           }
         : null,
     );

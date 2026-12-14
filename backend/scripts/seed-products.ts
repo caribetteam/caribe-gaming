@@ -1,5 +1,6 @@
 /**
- * Popula a coleção `products` do Firestore com o catálogo inicial.
+ * Popula a coleção `products` do Firestore com os jogos em destaque.
+ * O preço vem da Steam; para fixar um preço próprio use `price_cents_override` no admin.
  * Idempotente: usa o slug como id do documento e faz merge.
  *
  *   npm run seed:products
@@ -11,8 +12,6 @@ interface SeedProduct {
   slug: string;
   name: string;
   steam_app_id: number;
-  price_cents: number;
-  currency: string;
   category: string;
   platform: string;
   image_url: string;

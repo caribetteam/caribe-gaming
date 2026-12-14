@@ -1,7 +1,8 @@
 // src/app/core/models/jogo.ts
 
 export interface Comentario {
-  id: number;
+  /** Número nos comentários de exemplo; id do documento nas avaliações reais. */
+  id: number | string;
   autor: string;
   avatar: string;
   corAvatar?: string;
@@ -12,6 +13,10 @@ export interface Comentario {
   dislikes: number;
   votouLike?: boolean;
   votouDislike?: boolean;
+  /** Comentário de demonstração (não foi escrito por um jogador real). */
+  exemplo?: boolean;
+  /** Avaliação de quem está logado. */
+  minha?: boolean;
 }
 
 export interface DetalhesJogo {

@@ -1,60 +1,98 @@
 # Caribe Gaming Backend
 
-API Express em TypeScript para centralizar regras de negócio e integrações.
+API Express em TypeScript. Concentra tudo o que não pode ficar no navegador: preço,
+pedidos, pagamento, entrega de chaves, e-mail, avaliações, favoritos, painel admin,
+logs e auditoria. Dados no Firestore e login pelo Firebase Auth (projeto
+`caribe-gaming-58e09`), via `firebase-admin`.
 
 ## Desenvolvimento local
 
 ```bash
-cp .env.example .env
+cp .env.example .env   # preencha FIREBASE_CLIENT_EMAIL e FIREBASE_PRIVATE_KEY
 npm install
-npm run typecheck
-npm run dev
+npm run dev            # http://localhost:3000
 ```
 
-O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Mercado Pago ou
-RAWG configurados. Login e dados funcionam sempre que as variáveis `FIREBASE_*`
-estiverem preenchidas (projeto `caribe-gaming-58e09`). O modo `integrated`
-também exige `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET` e libera
-pagamentos.
+Verificação: `npm run typecheck`, `npm test`, `npm run build`.
 
-Catálogo inicial no Firestore: `npm run seed:products`.
+Variáveis principais (ver `.env.example`):
 
-## Pagamentos (Mercado Pago — Checkout Pro)
+| Variável | Para quê |
+| --- | --- |
+| `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Conta de serviço do Firebase. Obrigatórias com `APP_MODE=integrated`. |
+| `PAYMENTS_MODE` | `demo` (padrão, pagamento simulado) ou `mercadopago` (cobrança real). |
+| `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` | Obrigatórias com `PAYMENTS_MODE=mercadopago`. Token `TEST-...` usa o sandbox. |
+| `PUBLIC_APP_URL` | Endereço do site (volta do Mercado Pago). |
+| `BACKEND_PUBLIC_URL` | URL pública do backend; sem ela o Mercado Pago não recebe `notification_url`. |
+| `EMAILJS_*` | E-mail com as chaves. Sem elas o pedido funciona, só não envia e-mail. |
+| `CORS_ORIGINS` | Origens liberadas (separadas por vírgula). |
+| `LOG_LEVEL`, `LOG_DIR`, `LOG_TO_FILE` | Logs (ver abaixo). |
 
-1. `POST /api/orders` calcula o total a partir de `products`, grava o pedido e
-   cria uma preferência no Mercado Pago. A resposta traz `payment_url`: o site
-   redireciona o cliente para lá. Credenciais `TEST-...` usam o checkout sandbox.
-2. O Mercado Pago devolve o cliente para
-   `PUBLIC_APP_URL/checkout?status=...&order=<id>&payment_id=<id>`.
-3. O status do pedido muda de duas formas (as duas consultam o pagamento direto
-   na API do Mercado Pago e conferem o valor pago com o total do pedido):
-   - webhook `POST /api/webhooks/mercado-pago` (assinatura `x-signature`
-     validada com `MERCADOPAGO_WEBHOOK_SECRET`). Só é chamado se
-     `BACKEND_PUBLIC_URL` for uma URL pública;
-   - `GET /api/orders/:id?payment_id=<id>`, chamado pelo site na volta (é o que
-     funciona em localhost).
+## Rotas
 
-No painel do Mercado Pago, cadastre o webhook em *Suas integrações → Webhooks*
-com o evento **Pagamentos** e copie a assinatura secreta para
-`MERCADOPAGO_WEBHOOK_SECRET`.
+Todas sob `/api`. Rotas com 🔒 exigem `Authorization: Bearer <ID token do Firebase>`;
+🛡️ exigem também `profiles/{uid}.role = "admin"`.
+
+| Rota | Descrição |
+| --- | --- |
+| `GET /health` e `GET /api/health` | Situação e modo de pagamento (`payments`). |
+| `GET /steam/appdetails`, `/steam/appreviews/:appid`, `/steam/browse` | Proxy da Steam com cache. Aplica as regras do catálogo: jogo fora de venda vem sem preço e com `caribe_indisponivel`; preço próprio substitui o da Steam. |
+| 🔒 `POST /orders` | Cria o pedido. Itens só com `productId` e `quantity`: o preço vem da Steam/regras, nunca do cliente. `idempotencyKey` repetida devolve o mesmo pedido. |
+| 🔒 `GET /orders`, `GET /orders/:id?payment_id=` | Meus pedidos / um pedido (com `payment_id`, confere no Mercado Pago antes). Chaves só aparecem depois de pago. |
+| 🔒 `POST /orders/:id/demo-pay` | Só com `PAYMENTS_MODE=demo`: marca como pago e entrega as chaves. |
+| `POST /webhooks/mercado-pago` | Webhook com assinatura `x-signature` validada. |
+| `GET /games/:appid/reviews`, 🔒 `PUT`/`DELETE /games/:appid/reviews/mine` | Avaliações (uma por conta em cada jogo; autor vem da conta). |
+| 🔒 `GET`/`POST /favorites`, `DELETE /favorites/:productId` | Favoritos da conta. |
+| 🛡️ `/admin/...` | Resumo, pedidos (+ ações), regras do catálogo, chaves, usuários, avaliações e auditoria. |
+
+Limites: 300 req/min por IP na API, 20 pedidos a cada 10 min por usuário e 10
+avaliações a cada 10 min.
+
+## Fluxo do pedido
+
+1. `POST /api/orders` busca o preço de cada jogo (`cc=br` na Steam, em BRL) e aplica
+   as regras do painel (`products/{appid}`: `active=false` bloqueia a venda,
+   `price_cents_override` fixa o preço).
+2. Conforme o modo:
+   - pedido de valor zero → pago na hora;
+   - `demo` → `payment_pending`; o site simula o pagamento e chama `demo-pay`;
+   - `mercadopago` → cria a preferência do Checkout Pro e devolve `payment_url`.
+     O cliente volta em `PUBLIC_APP_URL/checkout?status=...&order=<id>&payment_id=<id>`.
+     O status muda pelo webhook ou pela consulta na volta; nos dois casos o backend
+     lê o pagamento na API do Mercado Pago e confere o valor com o total do pedido.
+3. Pago → **entrega**: reserva chaves reais da coleção `key_stock`
+   (`status: available` → `sold`) numa transação. Se faltar estoque, gera chaves de
+   demonstração para o restante e anota quantas foram (`demo_keys`).
+4. Envia o e-mail com as chaves pela API REST do EmailJS. Falhas ficam em
+   `email_error` e podem ser reenviadas pelo painel.
+
+No painel do Mercado Pago, cadastre o webhook em *Suas integrações → Webhooks* com o
+evento **Pagamentos** e copie a assinatura secreta para `MERCADOPAGO_WEBHOOK_SECRET`.
+
+No EmailJS, em *Account → Security*, ligue **Allow EmailJS API for non-browser
+applications** e use a *Private Key* em `EMAILJS_PRIVATE_KEY`.
+
+## Painel admin
+
+- Ações em pedidos: cancelar e marcar como pago exigem motivo; também concluir,
+  reenviar e-mail e conferir no Mercado Pago.
+- Regras do catálogo: o documento `products/{appid}` é uma regra sobre um jogo da
+  Steam, não um cadastro de produto.
+- Chaves: importação em lote (`POST /api/admin/keys`, até 500, repetidas ignoradas).
+- Usuários: dar/tirar admin (ninguém tira o próprio acesso).
+- Toda ação de admin e todo pagamento geram um registro em `audit_logs` (quem, o quê,
+  motivo, antes/depois).
 
 ## Logs
 
 - Console: `hora NÍVEL mensagem {contexto}`.
 - Arquivo: `logs/backend-AAAA-MM-DD.log`, um JSON por linha (fora do git).
-- Cada requisição recebe um `x-request-id` (devolvido no header e presente em
-  todas as linhas dela) e gera uma linha `request` com método, rota, status,
-  duração e usuário.
-- Também são registrados: pedidos (criação, repetição idempotente, falhas),
-  chamadas ao Mercado Pago e à RAWG, webhooks (recebidos, assinatura inválida,
-  mudança de status, valor divergente), tokens inválidos, acesso admin negado e
-  auditoria das ações de admin (produtos, status de pedido, roles).
+- Cada requisição recebe um `x-request-id` (devolvido no header e presente em todas
+  as linhas dela). O painel mostra esse código junto das mensagens de erro.
 - Tokens, segredos, senhas e CPF/CNPJ são mascarados (`[REDACTED]`).
-- Variáveis: `LOG_LEVEL` (`debug`, `info`, `warn`, `error`; padrão `info`),
-  `LOG_DIR` (padrão `logs`) e `LOG_TO_FILE=false` para desligar o arquivo.
+- `LOG_LEVEL` (`debug`, `info`, `warn`, `error`; padrão `info`), `LOG_DIR` (padrão
+  `logs`) e `LOG_TO_FILE=false` para desligar o arquivo.
 
-Endpoint de verificação:
+## Scripts
 
-```text
-GET http://localhost:3000/health
-```
+- `npm run seed:products`: grava as regras iniciais de `scripts/products.seed.json`.

@@ -1,13 +1,23 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { docIdPattern } from '../config/firestore-utils.js';
-import { createOrder, createOrderSchema, getOrderForUser, reconcilePayment } from '../services/order.js';
+import {
+  createOrder,
+  createOrderSchema,
+  getOrderForUser,
+  listOrdersForUser,
+  payOrderDemo,
+  reconcilePayment,
+} from '../services/order.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
+import { orderCreationLimiter } from '../middleware/rate-limit.js';
 
 export const ordersRouter = Router();
 
-ordersRouter.post('/orders', requireAuth, async (request, response, next) => {
+const orderIdSchema = z.string().regex(docIdPattern);
+
+ordersRouter.post('/orders', requireAuth, orderCreationLimiter, async (request, response, next) => {
   try {
     const input = createOrderSchema.parse(request.body);
     const order = await createOrder(getAuthenticatedUserId(request), input, request.log);
@@ -21,6 +31,16 @@ ordersRouter.post('/orders', requireAuth, async (request, response, next) => {
   }
 });
 
+/** "Meus pedidos" (perfil). */
+ordersRouter.get('/orders', requireAuth, async (request, response, next) => {
+  try {
+    const orders = await listOrdersForUser(getAuthenticatedUserId(request));
+    response.json({ orders });
+  } catch (error) {
+    next(error);
+  }
+});
+
 /**
  * Consulta um pedido do usuário. Na volta do Mercado Pago o site manda o `payment_id`
  * recebido na URL: o backend confere esse pagamento na API do Mercado Pago antes de
@@ -29,7 +49,7 @@ ordersRouter.post('/orders', requireAuth, async (request, response, next) => {
 ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => {
   try {
     const userId = getAuthenticatedUserId(request);
-    const orderId = z.string().regex(docIdPattern).parse(request.params['id']);
+    const orderId = orderIdSchema.parse(request.params['id']);
     const paymentId = z
       .string()
       .regex(/^\d{1,30}$/)
@@ -56,5 +76,16 @@ ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => 
         ? new HttpError(400, 'Pedido ou pagamento inválido.', 'invalid_order_query')
         : error,
     );
+  }
+});
+
+/** Pagamento simulado: só existe com PAYMENTS_MODE=demo. */
+ordersRouter.post('/orders/:id/demo-pay', requireAuth, async (request, response, next) => {
+  try {
+    const orderId = orderIdSchema.parse(request.params['id']);
+    const order = await payOrderDemo(getAuthenticatedUserId(request), orderId, request.log);
+    response.json({ order });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new HttpError(400, 'Pedido inválido.', 'invalid_order_id') : error);
   }
 });

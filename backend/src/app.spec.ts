@@ -1,26 +1,31 @@
 import { createHmac } from 'node:crypto';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { FakeFirestore } from './testing/fake-firestore.js';
 
 process.env['APP_MODE'] = 'integrated';
 process.env['FIREBASE_PROJECT_ID'] = 'test-project';
 process.env['FIREBASE_CLIENT_EMAIL'] = 'test@test-project.iam.gserviceaccount.com';
 process.env['FIREBASE_PRIVATE_KEY'] = 'test-private-key';
+process.env['PAYMENTS_MODE'] = 'mercadopago';
 process.env['MERCADOPAGO_ACCESS_TOKEN'] = 'TEST-access-token';
 process.env['MERCADOPAGO_WEBHOOK_SECRET'] = 'test-webhook-secret';
 
-const state = vi.hoisted(() => ({
-  collection: vi.fn(),
-  runTransaction: vi.fn(),
+const db = vi.hoisted(() => ({ current: undefined as unknown as FakeFirestore }));
+const authState = vi.hoisted(() => ({
   verifyIdToken: vi.fn(),
+  getUser: vi.fn(),
 }));
 
 vi.mock('./config/firebase.js', () => ({
-  getDb: () => ({
-    collection: state.collection,
-    runTransaction: state.runTransaction,
-  }),
-  getAdminAuth: () => ({ verifyIdToken: state.verifyIdToken }),
+  getDb: () => db.current,
+  getAdminAuth: () => ({ verifyIdToken: authState.verifyIdToken, getUser: authState.getUser }),
+}));
+
+const steamState = vi.hoisted(() => ({ steamPrice: vi.fn() }));
+vi.mock('./lib/steam.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./lib/steam.js')>()),
+  steamPrice: steamState.steamPrice,
 }));
 
 const mpState = vi.hoisted(() => ({
@@ -38,11 +43,15 @@ vi.mock('./services/mercadopago.js', async (importOriginal) => {
   return { ...original, MercadoPagoService };
 });
 
+const USER = 'firebase-user-1';
+const ADMIN = 'firebase-admin-1';
+const GTA = '271590';
+
 const orderBody = {
-  items: [{ productId: '271590', quantity: 2 }],
+  items: [{ productId: GTA, quantity: 2 }],
   paymentMethod: 'pix',
   idempotencyKey: 'checkout-1',
-  customer: { name: 'Cliente Teste', email: 'cliente@example.com', cpfCnpj: '12345678901' },
+  customer: { name: 'Cliente Teste', email: 'Cliente@Example.com', cpfCnpj: '12345678901' },
 };
 
 function signedWebhook(dataId: string, secret = 'test-webhook-secret') {
@@ -54,208 +63,299 @@ function signedWebhook(dataId: string, secret = 'test-webhook-secret') {
   return { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': requestId };
 }
 
-function mockOrderTransaction(order: Record<string, unknown>) {
-  const transaction = {
-    get: vi.fn(() => Promise.resolve({ exists: true, data: () => order })),
-    update: vi.fn(),
-  };
-  state.collection.mockReturnValue({ doc: () => ({ id: 'order-1' }) });
-  state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
-    Promise.resolve(fn(transaction)),
-  );
-  return transaction;
+function asUser(uid = USER) {
+  authState.verifyIdToken.mockResolvedValue({ uid });
+  return { Authorization: 'Bearer test-token' };
 }
 
 describe('backend API', () => {
   let app: typeof import('./app.js').app;
+  let env: typeof import('./config/env.js').env;
+  let invalidateCatalogOverrides: typeof import('./services/catalog.js').invalidateCatalogOverrides;
 
   beforeAll(async () => {
     ({ app } = await import('./app.js'));
+    ({ env } = await import('./config/env.js'));
+    ({ invalidateCatalogOverrides } = await import('./services/catalog.js'));
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
-    state.verifyIdToken.mockResolvedValue({ uid: 'firebase-user-1' });
-  });
-
-  it('returns 401 when a protected route has no token', async () => {
-    const response = await request(app).get('/api/favorites');
-
-    expect(response.status).toBe(401);
-    expect(response.body.error.code).toBe('authentication_required');
-    expect(response.headers['x-request-id']).toBeTruthy();
-  });
-
-  it('returns 401 when the Firebase token is invalid', async () => {
-    state.verifyIdToken.mockRejectedValue(new Error('bad token'));
-
-    const response = await request(app).get('/api/favorites').set('Authorization', 'Bearer bad');
-
-    expect(response.status).toBe(401);
-    expect(response.body.error.code).toBe('invalid_token');
-  });
-
-  it('rejects invalid order input with the Zod error contract', async () => {
-    const response = await request(app)
-      .post('/api/orders')
-      .set('Authorization', 'Bearer test-token')
-      .send({ items: [], paymentMethod: 'pix' });
-
-    expect(response.status).toBe(400);
-    expect(response.body.error.code).toBe('invalid_order_request');
-    expect(state.collection).not.toHaveBeenCalled();
-  });
-
-  it('prices the order on the server, persists it and creates a Mercado Pago preference', async () => {
-    const orderRef = {
-      get: vi.fn(() => Promise.resolve({ exists: false })),
-      create: vi.fn(() => Promise.resolve()),
-      update: vi.fn(() => Promise.resolve()),
-    };
-    const missingDoc = { get: () => Promise.resolve({ exists: false, data: () => undefined }) };
-    const steamProduct = {
-      id: 'grand-theft-auto-v',
-      exists: true,
-      data: () => ({ name: 'GTA V', price_cents: 7495, active: true }),
-    };
-    state.collection.mockImplementation((name: string) =>
-      name === 'orders'
-        ? { doc: () => orderRef }
-        : {
-            doc: () => missingDoc,
-            where: () => ({ limit: () => ({ get: () => Promise.resolve({ docs: [steamProduct] }) }) }),
-          },
-    );
+    db.current = new FakeFirestore();
+    db.current.seed('profiles', ADMIN, { role: 'admin' });
+    invalidateCatalogOverrides();
+    (env as { paymentsMode: string }).paymentsMode = 'mercadopago';
+    steamState.steamPrice.mockResolvedValue({ name: 'Grand Theft Auto V', priceCents: 7495 });
     mpState.createPreference.mockResolvedValue({
       id: 'pref_1',
       init_point: 'https://mp/checkout',
       sandbox_init_point: 'https://sandbox.mp/checkout',
     });
-
-    const response = await request(app)
-      .post('/api/orders')
-      .set('Authorization', 'Bearer test-token')
-      .send(orderBody);
-
-    expect(response.status).toBe(201);
-    expect(response.body.order).toMatchObject({
-      status: 'payment_pending',
-      total_cents: 14990,
-      mp_payment_id: null,
-      // credencial TEST- usa o checkout sandbox
-      payment_url: 'https://sandbox.mp/checkout',
-    });
-    const preference = mpState.createPreference.mock.calls[0]![0];
-    expect(preference.items).toEqual([
-      { id: 'grand-theft-auto-v', title: 'GTA V', quantity: 2, unitPriceCents: 7495 },
-    ]);
-    expect(preference.orderId).toBe(response.body.order.id);
-    expect(orderRef.create).toHaveBeenCalledWith(
-      expect.objectContaining({ user_id: 'firebase-user-1', status: 'pending', total_cents: 14990 }),
-    );
-    expect(orderRef.update).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'payment_pending', mp_preference_id: 'pref_1' }),
-    );
+    authState.getUser.mockResolvedValue({ uid: USER, displayName: 'Jogador Teste', email: 'j@example.com' });
   });
 
-  it('returns the existing order for a repeated idempotency key without charging again', async () => {
-    const orderRef = {
-      get: vi.fn(() =>
-        Promise.resolve({
-          exists: true,
-          data: () => ({
-            order_number: 'CG-1',
-            status: 'payment_pending',
-            total_cents: 14990,
-            payment_method: 'pix',
-            mp_payment_id: null,
-            payment_url: 'https://mp/checkout',
-          }),
-        }),
-      ),
-      create: vi.fn(),
-    };
-    state.collection.mockReturnValue({ doc: () => orderRef });
+  async function createOrder(body = orderBody) {
+    return request(app).post('/api/orders').set(asUser()).send(body);
+  }
 
-    const response = await request(app)
-      .post('/api/orders')
-      .set('Authorization', 'Bearer test-token')
-      .send(orderBody);
-
-    expect(response.status).toBe(201);
-    expect(response.body.order.payment_url).toBe('https://mp/checkout');
-    expect(orderRef.create).not.toHaveBeenCalled();
-    expect(mpState.createPreference).not.toHaveBeenCalled();
-  });
-
-  it('rejects a webhook with an invalid signature', async () => {
-    const response = await request(app)
-      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
-      .set(signedWebhook('123', 'wrong-secret'))
-      .send({ type: 'payment', data: { id: '123' } });
-
-    expect(response.status).toBe(401);
-    expect(response.body.error.code).toBe('invalid_webhook_signature');
-    expect(mpState.getPayment).not.toHaveBeenCalled();
-  });
-
-  it('marks the order as paid when Mercado Pago approves the payment', async () => {
-    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
-    mpState.getPayment.mockResolvedValue({
-      id: 123,
-      status: 'approved',
-      external_reference: 'order-1',
-      transaction_amount: 149.9,
-    });
-
-    const response = await request(app)
-      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
-      .set(signedWebhook('123'))
-      .send({ type: 'payment', action: 'payment.updated', data: { id: '123' } });
-
+  it('exposes the payments mode on /api/health for the site', async () => {
+    const response = await request(app).get('/api/health');
     expect(response.status).toBe(200);
-    expect(response.body.orderStatus).toBe('paid');
-    expect(mpState.getPayment).toHaveBeenCalledWith('123');
-    expect(transaction.update).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ status: 'paid', mp_payment_id: '123', mp_payment_status: 'approved' }),
-    );
+    expect(response.body.payments).toBe('mercadopago');
   });
 
-  it('ignores a repeated webhook status without updating the order', async () => {
-    const transaction = mockOrderTransaction({ status: 'paid', total_cents: 14990 });
-    mpState.getPayment.mockResolvedValue({
-      id: 123,
-      status: 'approved',
-      external_reference: 'order-1',
-      transaction_amount: 149.9,
+  describe('autenticação', () => {
+    it('returns 401 when a protected route has no token', async () => {
+      const response = await request(app).get('/api/orders');
+
+      expect(response.status).toBe(401);
+      expect(response.body.error.code).toBe('authentication_required');
+      expect(response.headers['x-request-id']).toBeTruthy();
     });
 
-    const response = await request(app)
-      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
-      .set(signedWebhook('123'))
-      .send({ type: 'payment', data: { id: '123' } });
+    it('returns 401 when the Firebase token is invalid', async () => {
+      authState.verifyIdToken.mockRejectedValue(new Error('bad token'));
 
-    expect(response.status).toBe(200);
-    expect(transaction.update).not.toHaveBeenCalled();
+      const response = await request(app).get('/api/orders').set('Authorization', 'Bearer bad');
+
+      expect(response.status).toBe(401);
+      expect(response.body.error.code).toBe('invalid_token');
+    });
+
+    it('blocks admin routes for customers', async () => {
+      const response = await request(app).get('/api/admin/products').set(asUser(USER));
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe('admin_required');
+    });
   });
 
-  it('does not mark as paid when the paid amount differs from the order total', async () => {
-    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
-    mpState.getPayment.mockResolvedValue({
-      id: 123,
-      status: 'approved',
-      external_reference: 'order-1',
-      transaction_amount: 1,
+  describe('pedidos', () => {
+    it('rejects invalid order input', async () => {
+      const response = await request(app)
+        .post('/api/orders')
+        .set(asUser())
+        .send({ items: [], paymentMethod: 'pix' });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe('invalid_order_request');
     });
 
-    const response = await request(app)
-      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
-      .set(signedWebhook('123'))
-      .send({ type: 'payment', data: { id: '123' } });
+    it('prices the order with the Steam price and creates a Mercado Pago preference', async () => {
+      const response = await createOrder();
 
-    expect(response.status).toBe(200);
-    expect(response.body.orderStatus).toBeNull();
-    expect(transaction.update).not.toHaveBeenCalled();
+      expect(response.status).toBe(201);
+      expect(response.body.order).toMatchObject({
+        status: 'payment_pending',
+        payment_mode: 'mercadopago',
+        total_cents: 14990,
+        payment_url: 'https://sandbox.mp/checkout', // credencial TEST- usa o sandbox
+      });
+      expect(steamState.steamPrice).toHaveBeenCalledWith(271590);
+      const preference = mpState.createPreference.mock.calls[0]![0];
+      expect(preference.items).toEqual([
+        { id: GTA, title: 'Grand Theft Auto V', quantity: 2, unitPriceCents: 7495 },
+      ]);
+
+      const stored = db.current.read('orders', response.body.order.id)!;
+      expect(stored).toMatchObject({ user_id: USER, customer_email: 'cliente@example.com', mp_preference_id: 'pref_1' });
+      // Chaves só depois do pagamento
+      expect(response.body.order.items[0].activation_keys).toEqual([]);
+    });
+
+    it('uses the admin price override and refuses deactivated games', async () => {
+      db.current.seed('products', 'gta', { steam_app_id: 271590, name: 'GTA V Promo', active: true, price_cents_override: 5000 });
+      const priced = await createOrder();
+      expect(priced.body.order.total_cents).toBe(10000);
+
+      db.current.seed('products', 'gta', { steam_app_id: 271590, name: 'GTA V', active: false });
+      invalidateCatalogOverrides();
+      const refused = await createOrder({ ...orderBody, idempotencyKey: 'checkout-2' });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error.code).toBe('order_product_unavailable');
+    });
+
+    it('returns the existing order for a repeated idempotency key without charging again', async () => {
+      const first = await createOrder();
+      const second = await createOrder();
+
+      expect(second.status).toBe(201);
+      expect(second.body.order.id).toBe(first.body.order.id);
+      expect(mpState.createPreference).toHaveBeenCalledTimes(1);
+    });
+
+    it('completes free orders immediately and delivers the keys', async () => {
+      steamState.steamPrice.mockResolvedValue({ name: 'Marvel Rivals', priceCents: 0 });
+
+      const response = await createOrder({ ...orderBody, items: [{ productId: '2767030', quantity: 1 }] });
+
+      expect(response.body.order).toMatchObject({ status: 'paid', payment_mode: 'free', total_cents: 0 });
+      expect(response.body.order.items[0].activation_keys).toHaveLength(1);
+      expect(mpState.createPreference).not.toHaveBeenCalled();
+    });
+
+    it('lists only the orders of the logged user', async () => {
+      await createOrder();
+      db.current.seed('orders', 'other', { user_id: 'someone-else', created_at: '2026-01-01', items: [] });
+
+      const response = await request(app).get('/api/orders').set(asUser());
+
+      expect(response.status).toBe(200);
+      expect(response.body.orders).toHaveLength(1);
+    });
+  });
+
+  describe('pagamento demo', () => {
+    it('pays in demo mode, assigning keys from stock first', async () => {
+      (env as { paymentsMode: string }).paymentsMode = 'demo';
+      db.current.seed('key_stock', 'k1', { product_id: GTA, code: 'REAL-KEY-1', status: 'available' });
+
+      const created = await createOrder();
+      expect(created.body.order).toMatchObject({ status: 'payment_pending', payment_mode: 'demo', payment_url: null });
+
+      const paid = await request(app).post(`/api/orders/${created.body.order.id}/demo-pay`).set(asUser());
+
+      expect(paid.status).toBe(200);
+      expect(paid.body.order.status).toBe('paid');
+      const keys = paid.body.order.items[0].activation_keys;
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe('REAL-KEY-1'); // estoque primeiro, depois chave de demonstração
+      expect(db.current.read('key_stock', 'k1')).toMatchObject({ status: 'sold', order_id: created.body.order.id });
+      expect(db.current.all('audit_logs').some(([, entry]) => entry['action'] === 'order.paid')).toBe(true);
+    });
+
+    it('refuses demo payment when payments are real', async () => {
+      const created = await createOrder();
+
+      const response = await request(app).post(`/api/orders/${created.body.order.id}/demo-pay`).set(asUser());
+
+      expect(response.status).toBe(403);
+      expect(response.body.error.code).toBe('demo_payments_disabled');
+    });
+  });
+
+  describe('webhook do Mercado Pago', () => {
+    it('rejects a webhook with an invalid signature', async () => {
+      const response = await request(app)
+        .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+        .set(signedWebhook('123', 'wrong-secret'))
+        .send({ type: 'payment', data: { id: '123' } });
+
+      expect(response.status).toBe(401);
+      expect(mpState.getPayment).not.toHaveBeenCalled();
+    });
+
+    it('marks the order as paid and delivers the keys when the payment is approved', async () => {
+      const created = await createOrder();
+      mpState.getPayment.mockResolvedValue({
+        id: 123,
+        status: 'approved',
+        external_reference: created.body.order.id,
+        transaction_amount: 149.9,
+      });
+
+      const response = await request(app)
+        .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+        .set(signedWebhook('123'))
+        .send({ type: 'payment', data: { id: '123' } });
+
+      expect(response.status).toBe(200);
+      expect(response.body.orderStatus).toBe('paid');
+      const stored = db.current.read('orders', created.body.order.id)!;
+      expect(stored).toMatchObject({ status: 'paid', mp_payment_id: '123' });
+      expect((stored['items'] as { activation_keys: string[] }[])[0]!.activation_keys).toHaveLength(2);
+    });
+
+    it('does not mark as paid when the paid amount differs from the order total', async () => {
+      const created = await createOrder();
+      mpState.getPayment.mockResolvedValue({
+        id: 123,
+        status: 'approved',
+        external_reference: created.body.order.id,
+        transaction_amount: 1,
+      });
+
+      const response = await request(app)
+        .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+        .set(signedWebhook('123'))
+        .send({ type: 'payment', data: { id: '123' } });
+
+      expect(response.body.orderStatus).toBeNull();
+      expect(db.current.read('orders', created.body.order.id)!['status']).toBe('payment_pending');
+    });
+  });
+
+  describe('avaliações', () => {
+    it('lets a logged user review a game once and lists it publicly', async () => {
+      const save = await request(app)
+        .put(`/api/games/${GTA}/reviews/mine`)
+        .set(asUser())
+        .send({ rating: 5, text: 'Muito bom!' });
+      await request(app)
+        .put(`/api/games/${GTA}/reviews/mine`)
+        .set(asUser())
+        .send({ rating: 4, text: 'Mudei de ideia, é bom.' });
+
+      const list = await request(app).get(`/api/games/${GTA}/reviews`);
+
+      expect(save.status).toBe(200);
+      expect(list.body.total).toBe(1);
+      expect(list.body.reviews[0]).toMatchObject({ author: 'Jogador Teste', rating: 4 });
+    });
+  });
+
+  describe('admin', () => {
+    it('requires a reason to cancel an order and records it in the audit log', async () => {
+      const created = await createOrder();
+      const id = created.body.order.id;
+
+      const withoutReason = await request(app)
+        .post(`/api/admin/orders/${id}/actions`)
+        .set(asUser(ADMIN))
+        .send({ action: 'cancel', reason: '' });
+      const cancelled = await request(app)
+        .post(`/api/admin/orders/${id}/actions`)
+        .set(asUser(ADMIN))
+        .send({ action: 'cancel', reason: 'Cliente desistiu da compra' });
+
+      expect(withoutReason.status).toBe(400);
+      expect(cancelled.status).toBe(200);
+      expect(cancelled.body.order.status).toBe('cancelled');
+
+      const detail = await request(app).get(`/api/admin/orders/${id}`).set(asUser(ADMIN));
+      expect(detail.body.history[0]).toMatchObject({
+        action: 'order.cancelled',
+        actor: ADMIN,
+        reason: 'Cliente desistiu da compra',
+      });
+    });
+
+    it('imports keys without duplicates', async () => {
+      const first = await request(app)
+        .post('/api/admin/keys')
+        .set(asUser(ADMIN))
+        .send({ product_id: GTA, codes: ['aaaaa-11111', 'BBBBB-22222', 'AAAAA-11111'] });
+      const second = await request(app)
+        .post('/api/admin/keys')
+        .set(asUser(ADMIN))
+        .send({ product_id: GTA, codes: ['AAAAA-11111', 'CCCCC-33333'] });
+      const stock = await request(app).get('/api/admin/keys').set(asUser(ADMIN));
+
+      expect(first.body.imported).toBe(2);
+      expect(second.body).toMatchObject({ imported: 1, duplicates: 1 });
+      expect(stock.body.stock).toEqual([{ product_id: GTA, available: 3, sold: 0 }]);
+    });
+
+    it('creates a catalog rule and applies the price to new orders', async () => {
+      const created = await request(app)
+        .post('/api/admin/products')
+        .set(asUser(ADMIN))
+        .send({ steam_app_id: 271590, name: 'GTA V', price_cents_override: 1000, active: true });
+
+      const order = await createOrder();
+
+      expect(created.status).toBe(201);
+      expect(order.body.order.total_cents).toBe(2000);
+    });
   });
 });

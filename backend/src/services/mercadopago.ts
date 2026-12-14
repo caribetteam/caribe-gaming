@@ -46,7 +46,7 @@ const EXCLUDED_TYPES: Record<PaymentMethod, string[]> = {
 
 export class MercadoPagoService {
   ensureAvailable(): void {
-    if (env.appMode !== 'integrated' || !env.mercadoPagoAccessToken) {
+    if (env.paymentsMode !== 'mercadopago' || !env.mercadoPagoAccessToken) {
       throw new HttpError(
         503,
         'Pagamentos via Mercado Pago não estão configurados neste ambiente.',
@@ -113,6 +113,21 @@ export class MercadoPagoService {
     return this.request<MercadoPagoPayment>(`/v1/payments/${encodeURIComponent(paymentId)}`, {
       method: 'GET',
     });
+  }
+
+  /** Pagamentos ligados a um pedido (external_reference), do mais recente ao mais antigo. */
+  async searchPaymentsByOrder(orderId: string): Promise<MercadoPagoPayment[]> {
+    this.ensureAvailable();
+    const query = new URLSearchParams({
+      external_reference: orderId,
+      sort: 'date_created',
+      criteria: 'desc',
+    });
+    const result = await this.request<{ results?: MercadoPagoPayment[] }>(
+      `/v1/payments/search?${query.toString()}`,
+      { method: 'GET' },
+    );
+    return result.results ?? [];
   }
 
   /**

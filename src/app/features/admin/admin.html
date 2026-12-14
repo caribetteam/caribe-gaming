@@ -1,54 +1,478 @@
 <main class="admin-container">
-  <section class="admin-hero">
-    <span class="badge">ÁREA RESTRITA</span>
-    <h1 class="admin-title">Painel Administrativo</h1>
-    <p class="admin-subtitle">
-      Bem-vindo ao painel administrativo! Aqui você pode gerenciar produtos, pedidos e usuários de forma eficiente.
-    </p>
-  </section>
-
-  <section class="admin-user-section">
-    <h2>Usuário autenticado</h2>
-    <div class="user-info-box">
-      <p><strong>E-mail:</strong> {{ authFacade.usuarioAtual()?.email }}</p>
-      <p><strong>Perfil:</strong> {{ authFacade.ehAdmin() ? 'Administrador' : 'Usuário' }}</p>
-      <p class="status-line">
-        Usuário autenticado como {{ authFacade.ehAdmin() ? 'Administrador' : 'Usuário' }}.
+  <header class="admin-hero">
+    <div>
+      <span class="badge">ÁREA RESTRITA</span>
+      <h1 class="admin-title">Painel Administrativo</h1>
+      <p class="admin-subtitle">
+        Conectado como <strong>{{ authFacade.usuarioAtual()?.email }}</strong>
+        @if (resumo(); as r) {
+          · pagamentos em modo
+          <strong>{{ r.paymentsMode === 'mercadopago' ? 'Mercado Pago' : 'demonstração' }}</strong>
+        }
       </p>
     </div>
-  </section>
+    <button type="button" class="btn btn-sair" (click)="sair()">Sair</button>
+  </header>
 
-  <section class="admin-stats-section">
-    <h2>🔥 Visão geral</h2>
-    <div class="stats-grid">
-      <div class="stat-card">
-        <h3>Produtos cadastrados</h3>
-        <span class="stat-numero">{{ produtosCadastrados() }}</span>
-      </div>
-      <div class="stat-card">
-        <h3>Pedidos pendentes</h3>
-        <span class="stat-numero">{{ pedidosPendentes() }}</span>
-      </div>
-      <div class="stat-card">
-        <h3>Usuários cadastrados</h3>
-        <span class="stat-numero">{{ usuariosCadastrados() }}</span>
-      </div>
-    </div>
-  </section>
+  <nav class="abas" role="tablist" aria-label="Seções do painel">
+    @for (a of abas; track a.id) {
+      <button
+        type="button"
+        role="tab"
+        class="aba"
+        [class.ativa]="aba() === a.id"
+        [attr.aria-selected]="aba() === a.id"
+        (click)="abrirAba(a.id)"
+      >
+        {{ a.nome }}
+      </button>
+    }
+  </nav>
 
-  <section class="admin-actions-section">
-    <h2>Ações administrativas</h2>
-    <p class="actions-note">
-      Aqui você pode realizar diversas ações administrativas, como cadastrar novos produtos, gerenciar pedidos e manipular informações dos usuários.
-    </p>
-    <div class="actions-row">
-      <button pButton class="action-btn">Cadastrar produto</button>
-      <button pButton class="action-btn">Gerenciar pedidos</button>
-      <button pButton class="action-btn">Gerenciar usuários</button>
-    </div>
-  </section>
+  @if (erro()) {
+    <p class="msg msg-erro" role="alert">{{ erro() }}</p>
+  }
+  @if (sucesso()) {
+    <p class="msg msg-sucesso" role="status">{{ sucesso() }}</p>
+  }
+  @if (carregando()) {
+    <p class="carregando" role="status">Carregando...</p>
+  }
 
-  <section class="admin-logout-section">
-    <button pButton class="logout-btn" (click)="sair()">Sair da conta administrativa</button>
-  </section>
+  @switch (aba()) {
+    <!-- ============ RESUMO ============ -->
+    @case ('resumo') {
+      @if (resumo(); as r) {
+        <section class="stats-grid">
+          <div class="stat-card">
+            <h3>Faturamento total</h3>
+            <span class="stat-numero">{{ moeda(r.revenueCents) }}</span>
+          </div>
+          <div class="stat-card">
+            <h3>Últimos 30 dias</h3>
+            <span class="stat-numero">{{ moeda(r.revenueLast30DaysCents) }}</span>
+            <small>{{ r.paidOrdersLast30Days }} pedido(s) pago(s)</small>
+          </div>
+          <div class="stat-card">
+            <h3>Pedidos pendentes</h3>
+            <span class="stat-numero">{{ r.pendingOrders }}</span>
+          </div>
+          <div class="stat-card">
+            <h3>Usuários</h3>
+            <span class="stat-numero">{{ r.users }}</span>
+          </div>
+          <div class="stat-card">
+            <h3>Chaves em estoque</h3>
+            <span class="stat-numero">{{ r.availableKeys }}</span>
+            <small>sem estoque, o pedido recebe chave de demonstração</small>
+          </div>
+          <div class="stat-card">
+            <h3>Regras do catálogo</h3>
+            <span class="stat-numero">{{ r.products }}</span>
+            <small>{{ r.inactiveProducts }} jogo(s) fora de venda</small>
+          </div>
+          <div class="stat-card">
+            <h3>Avaliações</h3>
+            <span class="stat-numero">{{ r.reviews }}</span>
+          </div>
+        </section>
+
+        <section class="bloco">
+          <h2>Pedidos por status</h2>
+          <div class="status-linha">
+            @for (s of statusLista; track s) {
+              <button type="button" class="status-chip" [attr.data-status]="s" (click)="filtroStatus = s; abrirAba('pedidos')">
+                {{ nomeStatus(s) }}: <strong>{{ r.orders[s] ?? 0 }}</strong>
+              </button>
+            }
+          </div>
+        </section>
+      }
+    }
+
+    <!-- ============ PEDIDOS ============ -->
+    @case ('pedidos') {
+      <section class="bloco">
+        <form class="filtros" (ngSubmit)="filtrarPedidos()">
+          <input
+            type="search"
+            name="busca"
+            [(ngModel)]="filtroBusca"
+            placeholder="Nº do pedido (CG-...) ou e-mail exato"
+            aria-label="Buscar pedido"
+          />
+          <select name="status" [(ngModel)]="filtroStatus" aria-label="Filtrar por status" (change)="filtrarPedidos()">
+            <option value="">Todos os status</option>
+            @for (s of statusLista; track s) {
+              <option [value]="s">{{ nomeStatus(s) }}</option>
+            }
+          </select>
+          <button type="submit" class="btn">Buscar</button>
+        </form>
+
+        <div class="tabela-wrapper">
+          <table class="tabela">
+            <thead>
+              <tr>
+                <th>Pedido</th>
+                <th>Cliente</th>
+                <th>Status</th>
+                <th>Total</th>
+                <th>Itens</th>
+                <th>Criado em</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (p of pedidos(); track p.id) {
+                <tr class="clicavel" (click)="abrirPedido(p.id)" [class.selecionada]="pedidoDetalhe()?.id === p.id">
+                  <td><button type="button" class="link" (click)="abrirPedido(p.id); $event.stopPropagation()">{{ p.order_number }}</button></td>
+                  <td>{{ p.customer_name || '—' }}<br /><small>{{ p.customer_email }}</small></td>
+                  <td><span class="status-chip" [attr.data-status]="p.status">{{ nomeStatus(p.status) }}</span></td>
+                  <td>{{ moeda(p.total_cents) }}</td>
+                  <td>{{ p.items_count }}</td>
+                  <td>{{ dataHora(p.created_at) }}</td>
+                </tr>
+              } @empty {
+                <tr><td colspan="6" class="vazio">Nenhum pedido encontrado.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+
+        @if (!filtroStatus && !filtroBusca) {
+          <div class="paginacao">
+            <button type="button" class="btn" [disabled]="paginaPedidos() === 0" (click)="paginaAnteriorPedidos()">← Anterior</button>
+            <span>Página {{ paginaPedidos() + 1 }}</span>
+            <button type="button" class="btn" [disabled]="!proximoCursor()" (click)="paginaSeguintePedidos()">Próxima →</button>
+          </div>
+        }
+      </section>
+
+      @if (pedidoDetalhe(); as d) {
+        <section class="bloco detalhe" aria-label="Detalhe do pedido">
+          <div class="detalhe-topo">
+            <h2>Pedido {{ d.order_number }}</h2>
+            <button type="button" class="btn" (click)="fecharPedido()">Fechar</button>
+          </div>
+
+          <dl class="dados">
+            <div><dt>Status</dt><dd><span class="status-chip" [attr.data-status]="d.status">{{ nomeStatus(d.status) }}</span></dd></div>
+            <div><dt>Total</dt><dd>{{ moeda(d.total_cents) }}</dd></div>
+            <div><dt>Cliente</dt><dd>{{ d.customer_name || '—' }} · {{ d.customer_email }}</dd></div>
+            <div><dt>Pagamento</dt><dd>{{ d.payment_method }} · {{ d.payment_mode }}</dd></div>
+            @if (d.mp_payment_id) {
+              <div><dt>Mercado Pago</dt><dd>pagamento {{ d.mp_payment_id }} ({{ d.mp_payment_status || '—' }})</dd></div>
+            }
+            <div><dt>Criado</dt><dd>{{ dataHora(d.created_at) }}</dd></div>
+            <div><dt>Pago</dt><dd>{{ dataHora(d.paid_at) }}</dd></div>
+            <div><dt>Chaves</dt><dd>{{ d.keys_assigned_at ? 'entregues em ' + dataHora(d.keys_assigned_at) : 'ainda não entregues' }}</dd></div>
+            <div>
+              <dt>E-mail</dt>
+              <dd>
+                {{ d.email_sent_at ? 'enviado em ' + dataHora(d.email_sent_at) : 'não enviado' }}
+                @if (d.email_error) {
+                  <br /><small class="texto-erro">{{ d.email_error }}</small>
+                }
+              </dd>
+            </div>
+            @if (d.cancel_reason) {
+              <div><dt>Motivo do cancelamento</dt><dd>{{ d.cancel_reason }}</dd></div>
+            }
+          </dl>
+
+          <h3>Itens</h3>
+          <ul class="itens">
+            @for (item of d.items; track item.product_id) {
+              <li>
+                <strong>{{ item.quantity }}× {{ item.name }}</strong> — {{ moeda(item.unit_price_cents) }} cada
+                @if (item.activation_keys.length) {
+                  <div class="chaves">
+                    @for (c of item.activation_keys; track c) {
+                      <code>{{ c }}</code>
+                    }
+                  </div>
+                  @if (item.demo_keys) {
+                    <small>{{ item.demo_keys }} chave(s) de demonstração (sem estoque)</small>
+                  }
+                }
+              </li>
+            }
+          </ul>
+
+          <h3>Ações</h3>
+          <div class="acoes">
+            @if (podeMarcarPago(d)) {
+              <button type="button" class="btn" (click)="pedirMotivo('mark_paid')">Marcar como pago</button>
+            }
+            @if (podeCancelar(d)) {
+              <button type="button" class="btn btn-perigo" (click)="pedirMotivo('cancel')">Cancelar pedido</button>
+            }
+            @if (d.status === 'paid') {
+              <button type="button" class="btn" (click)="pedirMotivo('complete')">Concluir</button>
+            }
+            @if (d.keys_assigned_at) {
+              <button type="button" class="btn" (click)="executarAcao({ action: 'resend_email' })">Reenviar e-mail</button>
+            }
+            @if (resumo()?.paymentsMode === 'mercadopago' && d.payment_mode === 'mercadopago') {
+              <button type="button" class="btn" (click)="executarAcao({ action: 'reconcile' })">Conferir no Mercado Pago</button>
+            }
+          </div>
+
+          @if (acaoPendente(); as acao) {
+            <form class="motivo" (ngSubmit)="confirmarAcaoComMotivo()">
+              <label for="motivo-acao">
+                Motivo para "{{ nomeAcao(acao) }}" {{ acao === 'complete' ? '(opcional)' : '(obrigatório, fica no histórico)' }}
+              </label>
+              <textarea id="motivo-acao" name="motivo" rows="2" maxlength="500" [(ngModel)]="motivoAcao"></textarea>
+              <div class="acoes">
+                <button type="button" class="btn" (click)="acaoPendente.set(null)">Voltar</button>
+                <button type="submit" class="btn btn-primario" [disabled]="carregando()">Confirmar</button>
+              </div>
+            </form>
+          }
+
+          <h3>Histórico</h3>
+          <ol class="historico">
+            @for (h of historicoPedido(); track h.id) {
+              <li>
+                <span class="quando">{{ dataHora(h.created_at) }}</span>
+                <strong>{{ h.action }}</strong> por <code>{{ h.actor }}</code>
+                @if (h.reason) {
+                  — “{{ h.reason }}”
+                }
+              </li>
+            } @empty {
+              <li class="vazio">Sem eventos registrados.</li>
+            }
+          </ol>
+        </section>
+      }
+    }
+
+    <!-- ============ CATÁLOGO ============ -->
+    @case ('catalogo') {
+      <section class="bloco">
+        <p class="nota">
+          O catálogo e os preços vêm da Steam. Aqui você cria <strong>regras</strong> por jogo: tirar de venda ou
+          fixar um preço próprio. Jogos sem regra seguem o preço atual da Steam.
+        </p>
+
+        <form class="form-produto" (ngSubmit)="salvarProduto()">
+          <h2>{{ editandoProduto() ? 'Editar regra' : 'Nova regra' }}</h2>
+          <label>
+            Appid da Steam
+            <input
+              type="number"
+              name="appid"
+              min="1"
+              [(ngModel)]="formProduto.steam_app_id"
+              (blur)="completarNome()"
+              [disabled]="!!editandoProduto()"
+              required
+            />
+          </label>
+          <label>
+            Nome
+            <input type="text" name="nome" maxlength="240" [(ngModel)]="formProduto.name" required />
+          </label>
+          <label>
+            Preço próprio (R$)
+            <input type="text" name="preco" inputmode="decimal" placeholder="vazio = preço da Steam" [(ngModel)]="formProduto.preco" />
+          </label>
+          <label class="check">
+            <input type="checkbox" name="ativo" [(ngModel)]="formProduto.active" />
+            À venda
+          </label>
+          <div class="acoes">
+            @if (editandoProduto()) {
+              <button type="button" class="btn" (click)="cancelarEdicao()">Cancelar</button>
+            }
+            <button type="submit" class="btn btn-primario" [disabled]="carregando()">Salvar</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="bloco">
+        <form class="filtros" (ngSubmit)="carregarProdutos()">
+          <input type="search" name="buscaProduto" [(ngModel)]="buscaProduto" placeholder="Nome ou appid" aria-label="Buscar regra" />
+          <button type="submit" class="btn">Buscar</button>
+        </form>
+
+        <div class="tabela-wrapper">
+          <table class="tabela">
+            <thead>
+              <tr><th>Appid</th><th>Nome</th><th>Preço</th><th>Situação</th><th></th></tr>
+            </thead>
+            <tbody>
+              @for (p of produtos(); track p.id) {
+                <tr>
+                  <td>{{ p.steam_app_id }}</td>
+                  <td>{{ p.name }}</td>
+                  <td>{{ p.price_cents_override === null ? 'Steam' : moeda(p.price_cents_override) }}</td>
+                  <td>
+                    <span class="status-chip" [attr.data-status]="p.active ? 'paid' : 'cancelled'">
+                      {{ p.active ? 'À venda' : 'Fora de venda' }}
+                    </span>
+                  </td>
+                  <td class="acoes-linha">
+                    <button type="button" class="btn" (click)="editarProduto(p)">Editar</button>
+                    <button type="button" class="btn" [class.btn-perigo]="p.active" (click)="alternarAtivo(p)">
+                      {{ p.active ? 'Tirar de venda' : 'Voltar a vender' }}
+                    </button>
+                  </td>
+                </tr>
+              } @empty {
+                <tr><td colspan="5" class="vazio">Nenhuma regra cadastrada.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
+
+    <!-- ============ CHAVES ============ -->
+    @case ('chaves') {
+      <section class="bloco">
+        <form class="form-produto" (ngSubmit)="importarChaves()">
+          <h2>Importar chaves</h2>
+          <label>
+            Appid do jogo
+            <input type="text" name="produto" inputmode="numeric" [(ngModel)]="chavesProduto" required />
+            @if (chavesProduto) {
+              <small>{{ nomeDoJogo(chavesProduto) }}</small>
+            }
+          </label>
+          <label class="largo">
+            Chaves (uma por linha; repetidas são ignoradas)
+            <textarea name="chaves" rows="6" [(ngModel)]="chavesTexto" placeholder="XXXXX-XXXXX-XXXXX"></textarea>
+            <small>{{ quantidadeChavesDigitadas }} chave(s)</small>
+          </label>
+          <div class="acoes">
+            <button type="submit" class="btn btn-primario" [disabled]="carregando()">Importar</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="bloco">
+        <h2>Estoque</h2>
+        <div class="tabela-wrapper">
+          <table class="tabela">
+            <thead><tr><th>Jogo</th><th>Disponíveis</th><th>Vendidas</th></tr></thead>
+            <tbody>
+              @for (s of estoque(); track s.product_id) {
+                <tr [class.alerta]="s.available === 0">
+                  <td>{{ nomeDoJogo(s.product_id) }} <small>({{ s.product_id }})</small></td>
+                  <td>{{ s.available }}</td>
+                  <td>{{ s.sold }}</td>
+                </tr>
+              } @empty {
+                <tr><td colspan="3" class="vazio">Nenhuma chave importada. Pedidos pagos recebem chaves de demonstração.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
+
+    <!-- ============ USUÁRIOS ============ -->
+    @case ('usuarios') {
+      <section class="bloco">
+        <div class="tabela-wrapper">
+          <table class="tabela">
+            <thead>
+              <tr><th>Nome</th><th>E-mail</th><th>Perfil</th><th>Criado</th><th>Último acesso</th><th></th></tr>
+            </thead>
+            <tbody>
+              @for (u of usuarios(); track u.id) {
+                <tr>
+                  <td>{{ u.display_name || '—' }}</td>
+                  <td>{{ u.email || '—' }} @if (u.disabled) { <small>(desativado)</small> }</td>
+                  <td>
+                    <span class="status-chip" [attr.data-status]="u.role === 'admin' ? 'completed' : 'pending'">
+                      {{ u.role === 'admin' ? 'Administrador' : 'Cliente' }}
+                    </span>
+                  </td>
+                  <td>{{ dataHora(u.created_at) }}</td>
+                  <td>{{ dataHora(u.last_sign_in) }}</td>
+                  <td class="acoes-linha">
+                    @if (!ehEuMesmo(u)) {
+                      <button type="button" class="btn" (click)="alternarRole(u)">
+                        {{ u.role === 'admin' ? 'Tirar admin' : 'Tornar admin' }}
+                      </button>
+                    } @else {
+                      <small>você</small>
+                    }
+                  </td>
+                </tr>
+              } @empty {
+                <tr><td colspan="6" class="vazio">Nenhum usuário.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+        <div class="paginacao">
+          <button type="button" class="btn" [disabled]="paginaUsuarios() === 0" (click)="paginaAnteriorUsuarios()">← Anterior</button>
+          <span>Página {{ paginaUsuarios() + 1 }}</span>
+          <button type="button" class="btn" [disabled]="!proximoTokenUsuarios()" (click)="paginaSeguinteUsuarios()">Próxima →</button>
+        </div>
+      </section>
+    }
+
+    <!-- ============ AVALIAÇÕES ============ -->
+    @case ('avaliacoes') {
+      <section class="bloco">
+        <ul class="lista-avaliacoes">
+          @for (a of avaliacoes(); track a.id) {
+            <li class="avaliacao">
+              <div class="avaliacao-topo">
+                <strong>{{ a.author }}</strong>
+                <span>{{ '★'.repeat(a.rating) }}{{ '☆'.repeat(5 - a.rating) }}</span>
+                <span>{{ nomeDoJogo(a.appid) }}</span>
+                <small>{{ dataHora(a.created_at) }}</small>
+              </div>
+              <p>{{ a.text }}</p>
+              @if (removendoAvaliacao() === a.id) {
+                <form class="motivo" (ngSubmit)="confirmarRemocao()">
+                  <label [for]="'motivo-' + a.id">Motivo da remoção (fica no histórico)</label>
+                  <input [id]="'motivo-' + a.id" name="motivoRemocao" maxlength="500" [(ngModel)]="motivoRemocao" />
+                  <div class="acoes">
+                    <button type="button" class="btn" (click)="removendoAvaliacao.set(null)">Voltar</button>
+                    <button type="submit" class="btn btn-perigo">Remover</button>
+                  </div>
+                </form>
+              } @else {
+                <button type="button" class="btn btn-perigo" (click)="pedirRemocao(a.id)">Remover</button>
+              }
+            </li>
+          } @empty {
+            <li class="vazio">Nenhuma avaliação ainda.</li>
+          }
+        </ul>
+      </section>
+    }
+
+    <!-- ============ AUDITORIA ============ -->
+    @case ('auditoria') {
+      <section class="bloco">
+        <div class="tabela-wrapper">
+          <table class="tabela">
+            <thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Alvo</th><th>Motivo / detalhes</th></tr></thead>
+            <tbody>
+              @for (e of auditoria(); track e.id) {
+                <tr>
+                  <td>{{ dataHora(e.created_at) }}</td>
+                  <td><code>{{ e.actor }}</code></td>
+                  <td>{{ e.action }}</td>
+                  <td>{{ e.target_type }} <small>{{ e.target_id }}</small></td>
+                  <td>{{ e.reason || '' }} <small class="detalhes">{{ detalhesTexto(e) }}</small></td>
+                </tr>
+              } @empty {
+                <tr><td colspan="5" class="vazio">Nada registrado ainda.</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
+  }
 </main>

@@ -133,6 +133,12 @@ export class Produtos implements OnInit {
       this.aplicarFiltros();
     });
 
+    // A lista de favoritos pode mudar fora daqui (ex.: sincronizou com a conta ao entrar)
+    this.favoritosService.favoritos$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+      this.aplicarFiltros();
+      this.cdr.markForCheck();
+    });
+
     this.carregarProdutos();
   }
 

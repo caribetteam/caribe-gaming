@@ -11,10 +11,9 @@ export interface ProductDoc {
   name: string;
   description?: string | null;
   steam_app_id?: number | null;
-  price_cents: number;
-  currency: string;
+  price_cents_override?: number | null;
   category?: string | null;
-  platform: string;
+  platform?: string | null;
   image_url?: string | null;
   active: boolean;
   created_at?: string;
@@ -27,10 +26,10 @@ function publicProduct(product: ProductDoc & { id: string }) {
     slug: product.slug,
     name: product.name,
     steam_app_id: product.steam_app_id ?? null,
-    price_cents: product.price_cents,
-    currency: product.currency,
+    // null = vale o preço atual da Steam (ver /api/steam/appdetails)
+    price_cents_override: product.price_cents_override ?? null,
     category: product.category ?? null,
-    platform: product.platform,
+    platform: product.platform ?? null,
     image_url: product.image_url ?? null,
     active: product.active,
   };

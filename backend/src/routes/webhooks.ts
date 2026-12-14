@@ -15,7 +15,7 @@ export const webhooksRouter = Router();
 webhooksRouter.post('/webhooks/mercado-pago', async (request, response, next) => {
   const log = request.log.child({ module: 'webhook', provider: 'mercadopago' });
   try {
-    if (env.appMode !== 'integrated' || !env.mercadoPagoWebhookSecret) {
+    if (env.paymentsMode !== 'mercadopago' || !env.mercadoPagoWebhookSecret) {
       throw new HttpError(
         503,
         'Webhook do Mercado Pago não está configurado neste ambiente.',

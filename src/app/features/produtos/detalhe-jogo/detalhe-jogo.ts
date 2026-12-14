@@ -6,6 +6,9 @@ import { take } from 'rxjs';
 import { JogosApiService } from '../../../core/services/jogos-api.service';
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { FavoritosService } from '../../../core/services/favoritos.service';
+import { AuthFacade } from '../../../core/facades/auth.facade';
+import { Avaliacao, AvaliacoesService } from '../../../core/services/avaliacoes.service';
+import { mensagemDeErro } from '../../../core/services/checkout-api.service';
 import { DetalhesJogo, Comentario, JogoCard, Dlc } from '../../../core/models/jogo';
 import { LoaderBarco } from '../carregamento/cacrregamento-barco';
 import { comentariosDoJogo } from '../comentarios';
@@ -26,6 +29,8 @@ export class DetalheJogo implements OnInit, OnDestroy {
   private jogosApi = inject(JogosApiService);
   private carrinhoFacade = inject(CarrinhoFacade);
   private favoritosService = inject(FavoritosService);
+  private authFacade = inject(AuthFacade);
+  private avaliacoesService = inject(AvaliacoesService);
   private platformId = inject(PLATFORM_ID);
   private doc = inject(DOCUMENT);
 
@@ -62,7 +67,8 @@ export class DetalheJogo implements OnInit, OnDestroy {
   exibirModalAvaliacao: boolean = false;
   tentouEnviar: boolean = false;
   readonly notasModal = [1, 2, 3, 4, 5];
-  novoNome: string = '';
+  enviandoAvaliacao: boolean = false;
+  erroAvaliacao: string | null = null;
   novoTexto: string = '';
   novaNota: number = 5;
   listaComentarios: Comentario[] = [];
@@ -71,7 +77,7 @@ export class DetalheJogo implements OnInit, OnDestroy {
   mediaSiteNum: number = 0;
   distribuicao: { estrelas: number; qtd: number; pct: number }[] = [];
   // Voto de cada comentário neste navegador: { idDoComentario: 'like' | 'dislike' }
-  votos: Record<number, 'like' | 'dislike'> = {};
+  votos: Record<string, 'like' | 'dislike'> = {};
   readonly coresAvatares = ['#00d2d3', '#ff9f43', '#ee5253', '#0abde3', '#10ac84', '#5f27cd'];
 
   // O slide atual é a capa vertical? (usa fundo desfocado e mostra a imagem inteira)
@@ -298,24 +304,54 @@ export class DetalheJogo implements OnInit, OnDestroy {
     return '★'.repeat(r) + '☆'.repeat(5 - r);
   }
 
-  private get chaveAvaliacoes(): string { return `caribe_avaliacoes_v2_${this.jogoIdOuSlug}`; }
   private get chaveVotos(): string { return `caribe_votos_v1_${this.jogoIdOuSlug}`; }
 
-  private comentariosPadrao(): Comentario[] {
+  /** Nome que aparece na avaliação: vem da conta, não de um campo livre. */
+  get nomeAutor(): string { return this.authFacade.nomeExibicao(); }
+  get estaLogado(): boolean { return this.authFacade.estaLogado(); }
+
+  /** Comentários de demonstração, marcados como exemplo para não se passarem por reais. */
+  private comentariosExemplo(): Comentario[] {
     if (!this.jogo) return [];
     const primeiroGenero = (this.jogo.generos ?? '').split(',')[0]?.trim() ?? '';
-    return comentariosDoJogo(Number(this.jogo.id), this.jogo.nome, primeiroGenero);
+    return comentariosDoJogo(Number(this.jogo.id), this.jogo.nome, primeiroGenero)
+      .map((c) => ({ ...c, exemplo: true }));
+  }
+
+  private paraComentario(a: Avaliacao): Comentario {
+    const autor = a.author || 'Jogador';
+    const indiceCor = [...a.id].reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % this.coresAvatares.length;
+    return {
+      id: a.id,
+      autor,
+      avatar: autor.charAt(0).toUpperCase(),
+      corAvatar: this.coresAvatares[indiceCor],
+      estrelas: a.rating,
+      texto: a.text,
+      data: new Date(a.created_at).toLocaleDateString('pt-BR'),
+      likes: 0,
+      dislikes: 0,
+      minha: a.id.endsWith(`_${this.authFacade.usuarioAtual()?.uid ?? '-'}`)
+    };
   }
 
   carregarAvaliacoes(): void {
-    try {
-      const salvas = localStorage.getItem(this.chaveAvaliacoes);
-      this.listaComentarios = salvas ? JSON.parse(salvas) : this.comentariosPadrao();
-    } catch {
-      this.listaComentarios = this.comentariosPadrao();
-    }
+    const appid = this.jogoIdOuSlug;
     this.carregarVotos();
+    // Mostra os exemplos de imediato; as avaliações reais entram na frente quando chegarem.
+    this.listaComentarios = this.comentariosExemplo();
     this.recalcularResumo();
+    this.avaliacoesService.listar(appid).subscribe({
+      next: ({ reviews }) => {
+        if (this.jogoIdOuSlug !== appid) return;
+        this.listaComentarios = [...reviews.map((a) => this.paraComentario(a)), ...this.comentariosExemplo()];
+        this.recalcularResumo();
+        this.cdr.markForCheck();
+      },
+      error: () => {
+        // Sem backend: ficam só os exemplos.
+      }
+    });
   }
 
   private carregarVotos(): void {
@@ -333,46 +369,68 @@ export class DetalheJogo implements OnInit, OnDestroy {
     } catch {}
   }
 
-  salvarAvaliacoes(): void {
-    try {
-      localStorage.setItem(this.chaveAvaliacoes, JSON.stringify(this.listaComentarios));
-    } catch {}
-  }
-
+  /** Média e barras consideram só avaliações reais; sem nenhuma, usa os exemplos. */
   private recalcularResumo(): void {
-    const total = this.listaComentarios.length;
-    const soma = this.listaComentarios.reduce((acc, c) => acc + c.estrelas, 0);
+    const reais = this.listaComentarios.filter((c) => !c.exemplo);
+    const base = reais.length ? reais : this.listaComentarios;
+    const total = base.length;
+    const soma = base.reduce((acc, c) => acc + c.estrelas, 0);
     this.totalSite = total;
     this.mediaSiteNum = total ? soma / total : 0;
     this.mediaSite = total ? this.mediaSiteNum.toFixed(1) : '—';
     this.distribuicao = [5, 4, 3, 2, 1].map((estrelas) => {
-      const qtd = this.listaComentarios.filter((c) => c.estrelas === estrelas).length;
+      const qtd = base.filter((c) => c.estrelas === estrelas).length;
       return { estrelas, qtd, pct: total ? (qtd / total) * 100 : 0 };
     });
   }
 
-  get nomeInvalido(): boolean { return this.novoNome.trim().length < 2; }
   get textoInvalido(): boolean { return this.novoTexto.trim().length < 10; }
 
   enviarAvaliacao(): void {
     this.tentouEnviar = true;
-    if (this.nomeInvalido || this.textoInvalido) return;
-    const nova: Comentario = {
-      id: Date.now(),
-      autor: this.novoNome.trim(),
-      avatar: this.novoNome.trim().charAt(0).toUpperCase(),
-      corAvatar: this.coresAvatares[Math.floor(Math.random() * this.coresAvatares.length)],
-      estrelas: Number(this.novaNota),
-      texto: this.novoTexto.trim(),
-      data: new Date().toLocaleDateString('pt-BR'),
-      likes: 0,
-      dislikes: 0
-    };
-    this.listaComentarios.unshift(nova);
-    this.salvarAvaliacoes();
-    this.recalcularResumo();
+    if (this.textoInvalido || this.enviandoAvaliacao) return;
+    if (!this.estaLogado) {
+      this.irParaLogin();
+      return;
+    }
+    const appid = this.jogoIdOuSlug;
+    this.enviandoAvaliacao = true;
+    this.erroAvaliacao = null;
+    this.avaliacoesService.salvarMinha(appid, Number(this.novaNota), this.novoTexto.trim()).subscribe({
+      next: (avaliacao) => {
+        this.enviandoAvaliacao = false;
+        if (this.jogoIdOuSlug !== appid) return;
+        const nova = this.paraComentario(avaliacao);
+        nova.minha = true;
+        // Uma avaliação por conta: a nova substitui a anterior.
+        this.listaComentarios = [nova, ...this.listaComentarios.filter((c) => c.id !== avaliacao.id)];
+        this.recalcularResumo();
+        this.fecharModal();
+        this.exibirToast('⭐ Sua avaliação foi publicada com sucesso!');
+      },
+      error: (erro) => {
+        this.enviandoAvaliacao = false;
+        this.erroAvaliacao = mensagemDeErro(erro, 'Não foi possível publicar sua avaliação.');
+        this.cdr.markForCheck();
+      }
+    });
+  }
+
+  removerMinhaAvaliacao(c: Comentario): void {
+    if (!c.minha) return;
+    this.avaliacoesService.removerMinha(this.jogoIdOuSlug).subscribe({
+      next: () => {
+        this.listaComentarios = this.listaComentarios.filter((x) => x.id !== c.id);
+        this.recalcularResumo();
+        this.exibirToast('Sua avaliação foi removida.');
+      },
+      error: (erro) => this.exibirToast(mensagemDeErro(erro, 'Não foi possível remover a avaliação.'))
+    });
+  }
+
+  irParaLogin(): void {
     this.fecharModal();
-    this.exibirToast('⭐ Sua avaliação foi publicada com sucesso!');
+    this.router.navigate(['/login'], { queryParams: { returnUrl: this.router.url } });
   }
 
   voltarPagina(): void { this.location.back(); }
@@ -435,7 +493,14 @@ export class DetalheJogo implements OnInit, OnDestroy {
 
   abrirModal(): void {
     this.tentouEnviar = false;
+    this.erroAvaliacao = null;
     this.novaNota = 5;
+    // Se a pessoa já avaliou, o modal abre com a avaliação dela para editar.
+    const minha = this.listaComentarios.find((c) => c.minha);
+    if (minha) {
+      this.novaNota = minha.estrelas;
+      this.novoTexto = minha.texto;
+    }
     this.exibirModalAvaliacao = true;
     this.travarRolagem(true);
   }
@@ -443,7 +508,6 @@ export class DetalheJogo implements OnInit, OnDestroy {
   fecharModal(): void {
     this.exibirModalAvaliacao = false;
     this.tentouEnviar = false;
-    this.novoNome = '';
     this.novoTexto = '';
     this.travarRolagem(false);
   }
@@ -485,7 +549,6 @@ export class DetalheJogo implements OnInit, OnDestroy {
     }
 
     this.salvarVotos();
-    this.salvarAvaliacoes();
     this.cdr.markForCheck();
   }
 

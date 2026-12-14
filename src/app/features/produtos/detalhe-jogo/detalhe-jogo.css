@@ -1248,3 +1248,17 @@
     width: 100%;
   }
 }
+/* Selo "exemplo" / "você" nos comentários */
+.selo-exemplo {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(255, 255, 255, 0.12);
+  color: #cfd8dc;
+  vertical-align: middle;
+}

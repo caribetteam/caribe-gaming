@@ -1,15 +1,19 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { ItemCarrinho } from '../models/item-carrinho';
+
+export type MetodoPagamento = 'pix' | 'cartao' | 'boleto';
+export type ModoPagamento = 'demo' | 'mercadopago';
+export type StatusPedido = 'pending' | 'payment_pending' | 'paid' | 'failed' | 'cancelled' | 'completed';
 
 export interface CreateOrderRequest {
   items: Array<{
     productId: string;
     quantity: number;
   }>;
-  paymentMethod: 'pix' | 'cartao' | 'boleto';
+  paymentMethod: MetodoPagamento;
   idempotencyKey: string;
   customer: {
     name: string;
@@ -18,36 +22,97 @@ export interface CreateOrderRequest {
   };
 }
 
-export interface CreatedOrder {
-  id: string;
-  order_number: string;
-  status: string;
-  total_cents: number;
-  payment_method: string;
-  mp_payment_id: string | null;
-  payment_url: string | null;
+export interface ItemPedido {
+  product_id: string;
+  name: string;
+  image_url: string | null;
+  quantity: number;
+  unit_price_cents: number;
+  /** Só vem preenchido depois que o pagamento é confirmado. */
+  activation_keys: string[];
 }
 
+export interface Pedido {
+  id: string;
+  order_number: string;
+  status: StatusPedido;
+  total_cents: number;
+  payment_method: MetodoPagamento;
+  /** demo: pagamento simulado; mercadopago: redirecionar para payment_url; free: sem cobrança. */
+  payment_mode: 'demo' | 'mercadopago' | 'free';
+  payment_url: string | null;
+  mp_payment_id: string | null;
+  created_at: string;
+  paid_at: string | null;
+  email_sent: boolean;
+  items: ItemPedido[];
+}
+
+/** Mantido para quem já importava o nome antigo. */
+export type CreatedOrder = Pedido;
+
+export const PEDIDO_PAGO: StatusPedido[] = ['paid', 'completed'];
+
+/** Mensagem amigável a partir do erro do backend ({ error: { message } }). */
+export function mensagemDeErro(erro: unknown, padrao = 'Algo deu errado. Tente novamente.'): string {
+  if (erro instanceof HttpErrorResponse) {
+    if (erro.status === 0) return 'Sem conexão com o servidor. Verifique sua internet.';
+    const mensagem = erro.error?.error?.message;
+    if (typeof mensagem === 'string' && mensagem) return mensagem;
+  }
+  return padrao;
+}
+
+/** Pedidos e pagamento: tudo é decidido no backend (preço, status, chaves). */
 @Injectable({ providedIn: 'root' })
 export class CheckoutApiService {
   private readonly http = inject(HttpClient);
+  private readonly baseUrl = `${environment.backendUrl}/api/orders`;
 
   criarPedido(
     itens: ItemCarrinho[],
-    paymentMethod: CreateOrderRequest['paymentMethod'],
+    paymentMethod: MetodoPagamento,
     customer: CreateOrderRequest['customer'],
     idempotencyKey: string,
-  ): Observable<{ order: CreatedOrder }> {
+  ): Observable<Pedido> {
     const items = itens.map((item) => ({
       productId: String(item.id),
       quantity: item.quantidade ?? 1,
     }));
 
-    return this.http.post<{ order: CreatedOrder }>(`${environment.backendUrl}/api/orders`, {
-      items,
-      paymentMethod,
-      idempotencyKey,
-      customer,
-    } satisfies CreateOrderRequest);
+    return this.http
+      .post<{ order: Pedido }>(this.baseUrl, {
+        items,
+        paymentMethod,
+        idempotencyKey,
+        customer,
+      } satisfies CreateOrderRequest)
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /** Consulta o pedido. Com paymentId (volta do Mercado Pago), o backend confere o pagamento antes. */
+  obterPedido(id: string, paymentId?: string): Observable<Pedido> {
+    const params: Record<string, string> = paymentId ? { payment_id: paymentId } : {};
+    return this.http
+      .get<{ order: Pedido }>(`${this.baseUrl}/${encodeURIComponent(id)}`, { params })
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /** Só funciona com o backend em modo demo (PAYMENTS_MODE=demo). */
+  pagarDemo(id: string): Observable<Pedido> {
+    return this.http
+      .post<{ order: Pedido }>(`${this.baseUrl}/${encodeURIComponent(id)}/demo-pay`, {})
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /** Como o backend cobra: 'demo' (pagamento simulado) ou 'mercadopago' (Checkout Pro). */
+  modoPagamento(): Observable<ModoPagamento> {
+    return this.http
+      .get<{ payments?: string }>(`${environment.backendUrl}/api/health`)
+      .pipe(map((resposta) => (resposta.payments === 'mercadopago' ? 'mercadopago' : 'demo')));
+  }
+
+  meusPedidos(): Observable<Pedido[]> {
+    return this.http.get<{ orders: Pedido[] }>(this.baseUrl).pipe(map((resposta) => resposta.orders));
   }
 }

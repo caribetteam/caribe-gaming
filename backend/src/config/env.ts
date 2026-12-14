@@ -18,6 +18,8 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: optionalSecret,
   FIREBASE_CLIENT_EMAIL: optionalSecret,
   FIREBASE_PRIVATE_KEY: optionalSecret,
+  // demo: pagamento simulado (só para apresentação/testes); mercadopago: cobrança real
+  PAYMENTS_MODE: z.enum(['demo', 'mercadopago']).default('demo'),
   MERCADOPAGO_API_URL: z.string().url().default('https://api.mercadopago.com'),
   MERCADOPAGO_ACCESS_TOKEN: optionalSecret,
   MERCADOPAGO_WEBHOOK_SECRET: optionalSecret,
@@ -25,6 +27,11 @@ const envSchema = z.object({
   BACKEND_PUBLIC_URL: optionalUrl,
   // URL pública do site, para onde o Mercado Pago devolve o cliente.
   PUBLIC_APP_URL: z.string().url().default('http://localhost:4200'),
+  // E-mail com as chaves, enviado pelo backend (API REST do EmailJS)
+  EMAILJS_SERVICE_ID: optionalSecret,
+  EMAILJS_TEMPLATE_ID: optionalSecret,
+  EMAILJS_PUBLIC_KEY: optionalSecret,
+  EMAILJS_PRIVATE_KEY: optionalSecret,
   RAWG_API_KEY: optionalSecret,
   RAWG_API_URL: z.string().url().default('https://api.rawg.io/api'),
 });
@@ -37,19 +44,16 @@ if (!parsedEnv.success) {
 
 const values = parsedEnv.data;
 
+const required: string[] = [];
 if (values.APP_MODE === 'integrated') {
-  const requiredIntegrated = [
-    'FIREBASE_PROJECT_ID',
-    'FIREBASE_CLIENT_EMAIL',
-    'FIREBASE_PRIVATE_KEY',
-    'MERCADOPAGO_ACCESS_TOKEN',
-    'MERCADOPAGO_WEBHOOK_SECRET',
-  ] as const;
-
-  const missing = requiredIntegrated.filter((key) => !values[key]);
-  if (missing.length > 0) {
-    throw new Error(`Integrated mode requires: ${missing.join(', ')}`);
-  }
+  required.push('FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY');
+}
+if (values.PAYMENTS_MODE === 'mercadopago') {
+  required.push('MERCADOPAGO_ACCESS_TOKEN', 'MERCADOPAGO_WEBHOOK_SECRET');
+}
+const missing = required.filter((key) => !values[key as keyof typeof values]);
+if (missing.length > 0) {
+  throw new Error(`Missing required configuration: ${missing.join(', ')}`);
 }
 
 export const env = {
@@ -65,11 +69,18 @@ export const env = {
   firebaseClientEmail: values.FIREBASE_CLIENT_EMAIL,
   // .env files usually store the PEM key with escaped newlines.
   firebasePrivateKey: values.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+  paymentsMode: values.PAYMENTS_MODE,
   mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
   mercadoPagoAccessToken: values.MERCADOPAGO_ACCESS_TOKEN,
   mercadoPagoWebhookSecret: values.MERCADOPAGO_WEBHOOK_SECRET,
   backendPublicUrl: values.BACKEND_PUBLIC_URL?.replace(/\/$/, ''),
   publicAppUrl: values.PUBLIC_APP_URL.replace(/\/$/, ''),
+  emailjs: {
+    serviceId: values.EMAILJS_SERVICE_ID,
+    templateId: values.EMAILJS_TEMPLATE_ID,
+    publicKey: values.EMAILJS_PUBLIC_KEY,
+    privateKey: values.EMAILJS_PRIVATE_KEY,
+  },
   rawgApiKey: values.RAWG_API_KEY,
   rawgApiUrl: values.RAWG_API_URL,
 } as const;

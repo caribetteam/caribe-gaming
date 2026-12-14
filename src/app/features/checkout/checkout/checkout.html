@@ -2,29 +2,39 @@
   <h2 class="checkout-titulo">Checkout dos Mares</h2>
 
   @if (compraFinalizada()) {
-    @if (pedidoConfirmado(); as p) {
+    @if (pedido(); as p) {
       <div class="checkout-sucesso">
         <div class="sucesso-icon">⚓</div>
         <h3>Tesouros adquiridos com sucesso!</h3>
         <p>
-          Pagamento via <strong>{{ nomeMetodo(p.metodo) }}</strong> aprovado. Os jogos foram
+          Pagamento via <strong>{{ nomeMetodo(p.payment_method) }}</strong> aprovado. Os jogos foram
           liberados para sua tripulação.
         </p>
 
         <div class="sucesso-pedido">
-          <div><span>Pedido</span><strong>{{ p.numero }}</strong></div>
-          <div><span>Total pago</span><strong>{{ moeda(p.total) }}</strong></div>
+          <div><span>Pedido</span><strong>{{ p.order_number }}</strong></div>
+          <div><span>Total pago</span><strong>{{ moeda(p.total_cents / 100) }}</strong></div>
         </div>
 
-        @if (emailEnviado()) {
-          <p>Sua chave foi encaminhada para o e-mail cadastrado. Não esqueça de conferir a caixa de spam.</p>
-        } @else if (enviandoEmail()) {
-          <p>Enviando suas chaves por e-mail...</p>
-        } @else if (erroEmail()) {
-          <p class="erro-pagamento" role="alert">{{ erroEmail() }}</p>
-          <button type="button" class="btn-secundario" (click)="reenviarEmail()">
-            Reenviar e-mail
-          </button>
+        <div class="sucesso-chaves">
+          @for (item of p.items; track item.product_id) {
+            <div class="chave-item">
+              <span class="chave-jogo">{{ item.name }}</span>
+              @for (chave of item.activation_keys; track chave) {
+                <button type="button" class="chave-codigo" title="Copiar chave" (click)="copiarChave(chave)">
+                  {{ chave }}
+                </button>
+              } @empty {
+                <span class="chave-pendente">Chave sendo preparada...</span>
+              }
+            </div>
+          }
+        </div>
+
+        @if (p.email_sent) {
+          <p>As chaves também foram enviadas para o seu e-mail. Confira a caixa de spam.</p>
+        } @else {
+          <p>Suas chaves ficam guardadas em <a routerLink="/perfil">Meu perfil → Meus pedidos</a>.</p>
         }
 
         <button class="btn-acao btn-primary btn-voltar-jogos" routerLink="/jogos">
@@ -100,6 +110,10 @@
               </button>
             </div>
 
+            @if (erroPagamento()) {
+              <p class="erro-pagamento" role="alert">{{ erroPagamento() }}</p>
+            }
+
             <p class="aviso-simulacao">
               Ambiente de demonstração: nenhum valor é cobrado de verdade.
             </p>
@@ -171,6 +185,10 @@
               </button>
             </div>
 
+            @if (erroPagamento()) {
+              <p class="erro-pagamento" role="alert">{{ erroPagamento() }}</p>
+            }
+
             <p class="aviso-simulacao">
               Ambiente de demonstração: este boleto não é válido e nenhum valor é cobrado.
             </p>
@@ -208,7 +226,27 @@
               }
             </div>
 
+            <div class="field-group">
+              <label class="field-label">CPF ou CNPJ</label>
+              <input
+                type="text"
+                inputmode="numeric"
+                formControlName="documento"
+                placeholder="000.000.000-00"
+                (input)="mascararDocumento($event)"
+                [class.input-erro]="campoInvalido('documento')"
+              />
+              @if (campoInvalido('documento')) {
+                <small>Informe um CPF ou CNPJ válido.</small>
+              }
+            </div>
+
             <h3>2. Forma de Pagamento</h3>
+            @if (modo() === 'mercadopago') {
+              <p class="aviso-simulacao">
+                O pagamento é feito no site do Mercado Pago. Depois de pagar, você volta para cá.
+              </p>
+            }
             <div class="metodos-pagamento">
               <button
                 type="button"
@@ -248,22 +286,9 @@
                   <span>Compensação em até 2 dias</span>
                 </div>
               </button>
-
-              <button
-                type="button"
-                class="metodo-card"
-                [class.selecionado]="metodoPagamento() === 'mercadopago'"
-                (click)="selecionarPagamento('mercadopago')"
-              >
-                <span class="metodo-icon">🤝</span>
-                <div class="metodo-info">
-                  <strong>Mercado Pago</strong>
-                  <span>Pague no site do Mercado Pago (PIX, cartão ou boleto)</span>
-                </div>
-              </button>
             </div>
 
-            @if (metodoPagamento() === 'cartao') {
+            @if (mostrarCartao()) {
               <div class="cartao-box" formGroupName="cartao">
                 <div class="field-group">
                   <label class="field-label">Número do cartão</label>
@@ -386,6 +411,11 @@
 
             @if (erroPagamento()) {
               <p class="erro-pagamento" role="alert">{{ erroPagamento() }}</p>
+            }
+            @if (avisoPagamento()) {
+              <p class="aviso-pagamento" role="status">
+                {{ avisoPagamento() }} <a routerLink="/perfil">Ver meus pedidos</a>
+              </p>
             }
           </form>
         }

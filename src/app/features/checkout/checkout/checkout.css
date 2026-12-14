@@ -755,3 +755,52 @@
     gap: 12px;
   }
 }
+/* ---------- chaves no fim da compra ---------- */
+.sucesso-chaves {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+  text-align: left;
+}
+
+.chave-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.chave-jogo {
+  flex: 1 1 100%;
+  font-weight: 600;
+}
+
+.chave-codigo {
+  font-family: 'Courier New', monospace;
+  font-size: 0.95rem;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: copy;
+}
+
+.chave-pendente {
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.aviso-pagamento {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 193, 7, 0.12);
+  color: #ffd54f;
+  font-size: 0.9rem;
+}

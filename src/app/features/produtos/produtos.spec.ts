@@ -42,7 +42,9 @@ const mockProdutosService = {
 const mockFavoritosService = {
   ehFavorito: (id: string) => id === '1',
   toggleFavorito: vi.fn(),
-  limparTodosFavoritos: vi.fn()
+  limparTodosFavoritos: vi.fn(),
+  obterFavoritos: () => [],
+  favoritos$: of([])
 };
 
 const mockCarrinhoFacade = {

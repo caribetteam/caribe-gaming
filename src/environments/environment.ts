@@ -1,6 +1,8 @@
 export const environment = {
   production: false,
-  backendUrl: 'http://localhost:3000',
+  // API relativa: em dev o proxy.conf.json repassa /api para o backend (porta 3000);
+  // em produção o servidor do site (src/server.ts) ou a Vercel fazem o repasse.
+  backendUrl: '',
   firebase: {
     apiKey: 'AIzaSyAIzcG_Vjc8QivpYHp4JkmAJLZ1X3W3X8k',
     authDomain: 'caribe-gaming-58e09.firebaseapp.com',

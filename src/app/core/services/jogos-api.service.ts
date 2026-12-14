@@ -6,7 +6,8 @@ import {
 } from 'rxjs';
 import { DetalhesJogo, JogoCard, Dlc, CATALOGO } from '../models/jogo';
 
-const STEAM = '/steam';
+// A Steam é consultada pelo backend (proxy com cache em /api/steam), nunca direto pelo navegador.
+const STEAM = '/api/steam';
 const INTERVALO_ATUALIZACAO = 5 * 60 * 1000; // 5 minutos
 const TAMANHO_LOTE = 40;
 const STEAM_ASSETS = 'https://shared.fastly.steamstatic.com/store_item_assets/';
@@ -68,7 +69,7 @@ export class JogosApiService {
   private buscarPrecos(ids: number[]): Observable<any | null> {
     const requisicoes = dividir(ids, TAMANHO_LOTE).map((lote) =>
       this.http
-        .get<any>(`${STEAM}/api/appdetails`, {
+        .get<any>(`${STEAM}/appdetails`, {
           params: { appids: lote.join(','), cc: 'br', filters: 'price_overview' },
         })
         .pipe(catchError(() => of(null)))
@@ -94,7 +95,8 @@ export class JogosApiService {
           generos: g.generos,
           categorias: g.categorias,
           gratis: g.gratis === true,
-          estoque: g.estoque !== false,
+          // caribe_indisponivel: jogo desativado pelo admin (aplicado pelo backend)
+          estoque: g.estoque !== false && !json?.[g.appid]?.data?.caribe_indisponivel,
           preco: formatarPreco(json?.[g.appid]?.data?.price_overview),
         })).filter((j) => {
           const okQ = !opts.q || j.nome.toLowerCase().includes(opts.q.toLowerCase());
@@ -121,7 +123,7 @@ export class JogosApiService {
       });
 
       const vertical$ = this.http
-        .get<any>('/webapi/IStoreBrowseService/GetItems/v1/', { params: { input_json: input } })
+        .get<any>(`${STEAM}/browse`, { params: { input_json: input } })
         .pipe(
           map((r) => {
             const a = r?.response?.store_items?.[0]?.assets;
@@ -133,7 +135,7 @@ export class JogosApiService {
         );
 
       const horizontal$ = this.http
-        .get<any>(`${STEAM}/api/appdetails`, {
+        .get<any>(`${STEAM}/appdetails`, {
           params: { appids: appid, cc: 'br', filters: 'basic' },
         })
         .pipe(
@@ -158,7 +160,7 @@ export class JogosApiService {
     let cached = this.horizontalCache.get(appid);
     if (!cached) {
       cached = this.http
-        .get<any>(`${STEAM}/api/appdetails`, {
+        .get<any>(`${STEAM}/appdetails`, {
           params: { appids: appid, cc: 'br', filters: 'basic' },
         })
         .pipe(
@@ -213,7 +215,7 @@ export class JogosApiService {
           ? forkJoin(
               top.map((x) =>
                 this.http
-                  .get<any>(`${STEAM}/api/appdetails`, {
+                  .get<any>(`${STEAM}/appdetails`, {
                     params: { appids: x.id, cc: 'br', l: 'portuguese', filters: 'basic,price_overview' },
                   })
                   .pipe(
@@ -243,7 +245,7 @@ export class JogosApiService {
     const meta = CATALOGO.find((g) => g.appid === appid);
 
     return forkJoin({
-      detalhes: this.http.get<any>(`${STEAM}/api/appdetails`, {
+      detalhes: this.http.get<any>(`${STEAM}/appdetails`, {
         params: { appids: appid, cc: 'br', l: 'portuguese' },
       }),
       reviews: this.http
@@ -284,7 +286,7 @@ export class JogosApiService {
             recomendados: limparRequisitos(d.pc_requirements?.recommended),
           },
           gratis: meta.gratis === true || d.is_free === true,
-          estoque: meta.estoque !== false,
+          estoque: meta.estoque !== false && !d.caribe_indisponivel,
           preco: formatarPreco(d.price_overview),
           avaliacao,
         } as DetalhesJogo;

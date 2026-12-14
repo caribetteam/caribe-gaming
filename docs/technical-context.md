@@ -1,37 +1,30 @@
 # Caribe Gaming — contexto técnico
 
 Documento de referência para agentes e colaboradores. Descreve o estado real
-do repositório em 2026-12-11. O Supabase foi removido do projeto: autenticação
-e dados usam Firebase (Auth + Firestore) no frontend e Firebase Admin no backend.
+do repositório em 2026-12-14. Autenticação e dados usam Firebase (Auth + Firestore)
+no frontend e Firebase Admin no backend. Pagamento: Mercado Pago (Checkout Pro) ou
+modo demonstração.
 
 ## 1. Resumo executivo
 
 O Caribe Gaming é uma aplicação de e-commerce demonstrativa de jogos digitais.
-O frontend é Angular standalone com SSR/prerendering. O backend é uma API
-Express/TypeScript recém-criada para centralizar autenticação de negócio,
-carrinho, favoritos, catálogo administrativo, pedidos e integrações externas.
-
-Arquitetura:
+O frontend é Angular standalone com SSR. O backend Express/TypeScript concentra
+tudo o que precisa ser confiável: preço, pedidos, pagamento, entrega de chaves,
+e-mail, avaliações, favoritos, painel admin, logs e auditoria.
 
 ```text
-Angular standalone + SSR
-        ↓  (Firebase ID token no header Authorization)
-Express + TypeScript
-        ↓
-Firebase Auth + Firestore (via firebase-admin)
-        ↓
-Mercado Pago (Checkout Pro) / RAWG / Steam
+Angular standalone + SSR  ──/api──►  Express + TypeScript (backend/)
+   │  Firebase ID token no header          │
+   ▼                                       ├─► Firestore / Auth (firebase-admin)
+Firebase Auth                              ├─► Steam Store API (catálogo e preço BRL)
+Firestore: carrinhos/{uid}, profiles/{uid} ├─► Mercado Pago (Checkout Pro + webhook)
+                                           └─► EmailJS (REST, e-mail com as chaves)
 ```
 
-Estado atual:
-
-```text
-Frontend → Firebase Auth
-Frontend → Firestore (carrinho em carrinhos/{uid})
-Frontend → Backend → Firestore (admin, pedidos)
-Frontend → localStorage (favoritos)
-Frontend → fixtures locais / Steam (catálogo)
-```
+O site chama sempre o caminho relativo `/api`: em desenvolvimento o
+`proxy.conf.json` manda para `127.0.0.1:3000`; no SSR, `src/server.ts` encaminha
+para `BACKEND_URL`; na Vercel, `vercel.json` publica site e backend como dois
+serviços.
 
 Não considerar o projeto pronto para produção apenas porque o build passa.
 
@@ -50,8 +43,12 @@ Não considerar o projeto pronto para produção apenas porque o build passa.
   local, autenticação, regras do Firestore e pedidos.
 - O endereço de cobrança não deve ser solicitado no checkout inicial, salvo
   quando o fluxo de pagamento exigir.
-- Componentes antigos de produto podem permanecer por compatibilidade, mas não
-  devem receber novas regras enquanto o detalhe genérico não for validado.
+- A Steam é a fonte do catálogo e do preço; o Firestore `products` guarda apenas
+  regras do admin por appid (tirar de venda, preço próprio). O preço mostrado e o
+  cobrado passam pela mesma regra no backend.
+- Chaves de ativação só existem/aparecem depois que o backend confirma o pagamento.
+- Toda ação de admin sobre pedido, produto, usuário ou avaliação grava `audit_logs`;
+  cancelar, marcar como pago e remover avaliação exigem motivo.
 
 ## 3. Estrutura relevante
 
@@ -76,9 +73,12 @@ src/
   environments/
 backend/
   src/
-    config/
-    middleware/
+    config/       (env, firebase, firestore-utils)
+    lib/          (logger, steam, audit)
+    middleware/   (auth, admin, rate-limit, request-logger, error-handler)
     routes/
+    services/     (order, catalog, mercadopago, email)
+    testing/      (fake-firestore)
     types/
   scripts/        (seed do Firestore)
 docs/
@@ -86,29 +86,23 @@ docs/
 
 Arquivos principais:
 
-- `src/app/app.config.ts`: configuração standalone; fornece router, hydration
-  e `HttpClient`.
 - `src/app/app.routes.ts`: rotas públicas, checkout/perfil protegidos e admin.
-- `src/app/core/services/auth.ts`: autenticação Firebase.
-- `src/app/core/facades/carrinho.facade.ts`: estado local do carrinho e
-  sincronização com o Firestore (`carrinhos/{uid}`).
-- `src/app/core/services/favoritos.service.ts`: ainda baseado em
-  `localStorage`.
-- `src/app/core/services/produtos.service.ts`: catálogo temporário estático.
-- `backend/src/config/env.ts`: validação de ambiente e modos `local`/`integrated`.
-- `backend/src/config/firebase.ts`: Firebase Admin (Auth + Firestore) no
-  backend, inicializado apenas quando configurado.
-- `backend/src/middleware/auth.ts`: validação do Firebase ID token
-  (`verifyIdToken`).
-- `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
-- `backend/src/services/order.ts`: cria e grava pedidos (`orders`) com preço
-  calculado no servidor e preferência no Mercado Pago; concilia pagamentos.
-- `backend/src/services/mercadopago.ts`: cliente da API do Mercado Pago e
-  validação da assinatura do webhook.
-- `backend/src/lib/logger.ts` e `middleware/request-logger.ts`: logs estruturados
-  (console + `logs/backend-AAAA-MM-DD.log`), ver `backend/README.md`.
-- `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
-- `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
+- `src/app/core/services/auth.ts`: autenticação Firebase; `ehAdmin$` lê `profiles/{uid}`.
+- `src/app/core/interceptors/backend-auth.interceptor.ts`: põe o ID token nas chamadas `/api/`.
+- `src/app/core/facades/carrinho.facade.ts`: carrinho local + `carrinhos/{uid}`.
+- `src/app/core/services/jogos-api.service.ts`: catálogo via `/api/steam/*`.
+- `src/app/core/services/checkout-api.service.ts`: pedidos, pagamento demo, meus pedidos.
+- `src/app/core/services/avaliacoes.service.ts`: avaliações dos jogos.
+- `src/app/core/services/favoritos.service.ts`: favoritos (localStorage + conta).
+- `src/app/core/services/admin-data.service.ts`: todas as chamadas `/api/admin/*`.
+- `src/server.ts`: SSR + proxy de `/api` para o backend.
+- `backend/src/config/env.ts`: validação de ambiente (`APP_MODE`, `PAYMENTS_MODE`).
+- `backend/src/lib/steam.ts`, `services/catalog.ts`: Steam com cache e regras do catálogo.
+- `backend/src/services/order.ts`: pedidos, pagamento, entrega de chaves, conciliação.
+- `backend/src/services/mercadopago.ts`, `services/email.ts`, `lib/audit.ts`.
+- `backend/src/routes/*`: steam, orders, webhooks, reviews, favorites, admin, health.
+- `backend/src/middleware/rate-limit.ts`: limites por IP/usuário.
+- `backend/src/testing/fake-firestore.ts`: Firestore em memória para os testes.
 
 ## 4. Frontend atual
 
@@ -157,45 +151,37 @@ sempre recalculado em `POST /api/orders`.
 
 ### 4.4 Favoritos
 
-`FavoritosService` ainda usa somente:
-
-```text
-localStorage → caribes-gaming-favoritos
-```
-
-Os endpoints backend já existem, mas o serviço frontend ainda não os consome.
-A migração deve preservar a UX atual e sincronizar por usuário após login,
-preferencialmente com operações individuais:
-
-```text
-GET    /api/favorites
-POST   /api/favorites
-DELETE /api/favorites/:productId
-```
+`FavoritosService`: sem login, só `localStorage` (`caribes-gaming-favoritos`).
+Com login, sincroniza com `/api/favorites`: ao entrar, sobe os favoritos locais e
+traz os da conta (o cartão é montado a partir de `CATALOGO`); adicionar/remover
+chamam `POST`/`DELETE` individuais. Ao sair, a cópia local é apagada.
 
 ### 4.5 Catálogo e produtos
 
-`ProdutosService` mantém aproximadamente 20 jogos em fixture local, com preços
-formatados como strings em reais, Steam App IDs, slugs, categorias e imagens.
-Esse catálogo não é fonte confiável para cobrança.
+A lista de jogos é `CATALOGO` (`src/app/core/models/jogo.ts`, ~426 appids). Dados
+e preços vêm da Steam pelo proxy do backend (`/api/steam/*`), que já aplica as
+regras do admin (`caribe_indisponivel` = fora de venda). A página genérica
+`/produto/:slug` (`detalhe-jogo`) atende todos os jogos.
 
-Existem componentes antigos específicos por jogo e uma estrutura de detalhe
-genérico planejada/introduzida parcialmente. Não duplicar regras de produto nos
-componentes antigos.
+Avaliações: reais vêm de `/api/games/:appid/reviews` (uma por conta, autor = nome
+da conta, login obrigatório para escrever). Os comentários de demonstração de
+`features/produtos/comentarios.ts` aparecem marcados como "exemplo" e só entram na
+média quando não há avaliações reais. Votos 👍/👎 continuam locais.
 
-### 4.6 Checkout e admin
+### 4.6 Checkout, perfil e admin
 
-Rotas existentes:
-
-- `/checkout`: protegido por `authGuard`;
-- `/perfil`: protegido por `authGuard`;
-- `/admin`: protegido por `adminGuard`.
-
-O checkout ainda precisa ser alinhado completamente à API de pedidos,
-idempotência, validação server-side e status de pagamento.
-
-O painel administrativo consome `/api/admin/*`. O role é resolvido pelo
-backend a partir de `profiles/{uid}`, nunca por e-mail hardcoded.
+- `/checkout` (`authGuard`): pede nome, e-mail e CPF/CNPJ (validado). Cria o
+  pedido em `POST /api/orders` com chave de idempotência. Lê o modo em
+  `/api/health`:
+  - `demo`: telas simuladas de PIX/boleto/cartão e depois `demo-pay`;
+  - `mercadopago`: redireciona para `payment_url`; na volta
+    (`?order=&payment_id=`) confere o pedido no backend.
+  Ao pagar, mostra as chaves devolvidas pelo backend e esvazia o carrinho.
+- `/perfil` (`authGuard`): nome de exibição e **Meus pedidos** com as chaves.
+- `/admin` (`adminGuard`): abas resumo, pedidos (filtros, paginação, detalhe,
+  ações com motivo, histórico), catálogo (regras), chaves (estoque/importação),
+  usuários (role, paginado), avaliações (remover com motivo) e auditoria. Erros
+  mostram o `x-request-id` para achar a linha no log.
 
 ## 5. Backend atual
 
@@ -214,68 +200,30 @@ npm run dev
 Scripts:
 
 ```text
-npm run dev       tsx watch src/server.ts
-npm run build     tsc -p tsconfig.json
-npm run start     node dist/server.js
-npm run typecheck tsc -p tsconfig.json --noEmit
-npm run test      vitest run
-npm run seed:products  grava o catálogo inicial no Firestore
+npm run dev            tsx watch src/server.ts
+npm run build          tsc -p tsconfig.json
+npm run start          node dist/server.js
+npm run typecheck      tsc (código) + tsc -p tsconfig.test.json (testes)
+npm run test           vitest run (Firestore em memória, Steam e Mercado Pago simulados)
+npm run seed:products  grava as regras iniciais do catálogo
 ```
 
-`APP_MODE=local` é o padrão e permite iniciar sem credenciais externas.
-`APP_MODE=integrated` exige:
+`APP_MODE=integrated` exige `FIREBASE_*`. `PAYMENTS_MODE=mercadopago` exige
+`MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET`. `backend/.env` nunca
+deve ser commitado.
 
-```text
-FIREBASE_PROJECT_ID
-FIREBASE_CLIENT_EMAIL
-FIREBASE_PRIVATE_KEY   (da service account; "\n" escapado é aceito)
-MERCADOPAGO_ACCESS_TOKEN
-MERCADOPAGO_WEBHOOK_SECRET
-```
+### 5.2 Endpoints
 
-`backend/.env` nunca deve ser commitado.
+Lista completa e fluxo do pedido em [backend/README.md](../backend/README.md).
+Resumo do pedido:
 
-### 5.2 Endpoints implementados
-
-```text
-GET    /health
-
-GET    /api/favorites
-POST   /api/favorites
-DELETE /api/favorites/:productId
-
-GET    /api/products
-GET    /api/products/:slug
-POST   /api/orders
-GET    /api/orders/:id[?payment_id=]
-POST   /api/webhooks/mercado-pago
-/api/admin/*   (summary, products, orders, users)
-```
-
-Rotas protegidas exigem:
-
-```http
-Authorization: Bearer <firebase-id-token>
-```
-
-O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta é
-`401 authentication_required`; token inválido resulta em `401 invalid_token`.
-
-`POST /api/orders`:
-
-- `productId` pode ser o id do documento em `products` ou o Steam App ID;
-- o total vem de `products.price_cents`, nunca do cliente;
-- o pedido é gravado como `pending`, depois vira `payment_pending` com a
-  preferência do Mercado Pago e o `payment_url` (ou `failed` se ela falhar);
-- o id do pedido deriva de `uid + idempotencyKey`: repetir o POST devolve o
-  mesmo pedido sem nova cobrança;
-- o webhook do Mercado Pago (ou `GET /api/orders/:id?payment_id=`) consulta o
-  pagamento na API, acha o pedido pelo `external_reference` (= id do pedido),
-  confere o valor e avança o status; o `mp_payment_id` é gravado no pedido.
-
-`quantity` é inteiro positivo com máximo 99. Payloads inválidos retornam erro
-controlado por Zod. O backend não deve retornar sucesso falso em falhas de
-integração.
+- itens levam só `productId` (appid) e `quantity`; o preço vem da Steam (`cc=br`)
+  com as regras do admin; jogo fora de venda ou sem preço → erro;
+- id do pedido = hash de `uid + idempotencyKey` (repetir devolve o mesmo pedido);
+- pago (demo-pay, webhook ou consulta na volta, sempre conferindo valor no
+  Mercado Pago) → transação reserva chaves de `key_stock`; sem estoque, gera chave
+  de demonstração (`demo_keys`) → e-mail pelo EmailJS;
+- status nunca regride; tudo em transação; cada passo vai para `audit_logs`.
 
 ### 5.3 Erros e segurança
 
@@ -285,8 +233,8 @@ integração.
 - não expõe stack trace ao cliente;
 - registra erros não tratados no servidor.
 
-O backend desabilita `x-powered-by`, limita JSON a 100 KB e configura CORS a
-partir de `CORS_ORIGINS`.
+O backend usa `helmet`, limita JSON a 100 KB, configura CORS a partir de
+`CORS_ORIGINS` e aplica rate limit (API, criação de pedido, avaliações).
 
 ## 6. Firestore
 
@@ -294,12 +242,15 @@ Coleções usadas pelo backend:
 
 ```text
 profiles      {uid} → role ('customer' | 'admin'), updated_at
-products      slug, name, price_cents, currency, active, steam_app_id, ...
+products      {appid} → regra: steam_app_id, name, active, price_cents_override
 favorites     {uid}_{productId} → user_id, product_id, created_at
 orders        user_id, order_number, status, total_cents, payment_method,
-              items[{product_id, quantity, unit_price_cents, activation_keys}],
-              payment_provider, mp_preference_id, mp_payment_id,
-              mp_payment_status, payment_url, idempotency_key, paid_at, ...
+              payment_mode, customer_*, items[{product_id, name, quantity,
+              unit_price_cents, activation_keys, demo_keys}], mp_*, payment_url,
+              paid_at, keys_assigned_at, email_sent_at, email_error, cancel_reason
+key_stock     product_id, code, status ('available' | 'sold'), order_id
+reviews       {appid}_{uid} → appid, user_id, author, rating, text, created_at
+audit_logs    actor, action, target_type, target_id, reason, details, created_at
 ```
 
 Usada pelo frontend: `carrinhos/{uid}`.
@@ -352,51 +303,31 @@ removeu do índice e adicionou `backend/.gitignore`.
     tinha voltado para Firebase Auth/Firestore, e o backend passou a usar
     firebase-admin (verificação de ID token + Firestore). As migrations SQL
     foram removidas; o catálogo do seed virou `backend/scripts/products.seed.json`.
+11. Em 2026-12-14 o backend passou a ser o único servidor de API: o Mercado Pago
+    do `src/server.ts` e o `server/mp-backend` legado foram removidos; Steam via
+    proxy do backend; preço = Steam + regras do admin; entrega de chaves e e-mail
+    no backend; avaliações e favoritos por conta; painel admin completo com
+    auditoria; modo `PAYMENTS_MODE=demo` para apresentação.
 
 ## 8. Validações conhecidas
 
-Passaram após a migração:
+Backend: `npm run typecheck`, `npm test` (19 testes) e `npm run build` passam.
+O primeiro `vitest run` logo depois de um build às vezes falha com
+"Cannot read properties of undefined (reading 'config')"; rodar de novo passa.
 
-```bash
-npm run build
-cd backend && npm run typecheck
-cd backend && npm run build
-git diff --check
-```
-
-O endpoint local `/health` respondeu com `status: "ok"` e `mode: "local"`.
-`GET /api/cart` sem token respondeu `401`.
-
-A suíte completa do Vitest possui falhas legadas, principalmente testes que
-assumem a configuração Firebase anterior, templates/seletores antigos e
-dependência de artefatos `dist`. Um teste focado do carrinho falha porque não
-encontra o seletor `.btn-acao.btn-principal`; isso é uma pendência de teste/UI,
-não uma validação de integração com o banco.
-
-Não declarar a suíte estável até corrigir os testes e remover dependências
-legadas.
+Frontend: `npx tsc -p tsconfig.app.json --noEmit` e checagem estrita de templates
+(`ngc` com `strictTemplates`) passam. `ng build`/`ng test` exigem Node 24.15+.
+A suíte Vitest do frontend tem falhas legadas (plugin `@analogjs`: "cache.has is
+not a function" e testes que assumem telas antigas).
 
 ## 9. Backlog recomendado
 
-### Prioridade alta
-
-1. Corrigir testes legados do frontend.
-2. Garantir que o catálogo do frontend use os ids de `products` no Firestore.
-3. Migrar `FavoritosService` para a API por usuário.
-5. Implementar catálogo backend/repository em vez de depender só de fixtures.
-
-### Pedidos e pagamentos
-
-1. Revelar as chaves de ativação ao cliente só depois de `paid`.
-2. Persistir o histórico de eventos de pagamento.
-
-### Integrações futuras
-
-- RAWG deve ser acessado somente pelo backend.
-- Steam deve ser tratado como fonte/adapter de catálogo, não como fonte de
-  preço confiável sem validação.
-- Adicionar retries, timeout, circuit breaker e logs estruturados para serviços
-  externos.
+1. Atualizar o Node para 24.15+ e consertar a suíte de testes do frontend.
+2. Confirmar o deploy do backend na Vercel (serviço Express em `vercel.json`).
+3. Mercado Pago real: credenciais de produção, webhook cadastrado e
+   `BACKEND_PUBLIC_URL` público.
+4. Importar chaves reais pelo painel antes de vender de verdade.
+5. Votos 👍/👎 das avaliações ainda são só locais.
 
 ## 10. Checklist para o próximo agente
 

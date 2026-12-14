@@ -15,6 +15,6 @@ app.listen(env.port, () => {
     port: env.port,
     mode: env.appMode,
     firebase: env.firebaseConfigured,
-    mercadoPago: Boolean(env.mercadoPagoAccessToken),
+    payments: env.paymentsMode,
   });
 });

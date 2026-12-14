@@ -49,7 +49,7 @@ export class Login {
     this.authService.login(email, senha).subscribe({
       next: () => {
         this.carregando = false;
-        this.router.navigate(['/']);
+        this.router.navigateByUrl(this.destinoAposLogin());
       },
       error: (erro) => {
         this.carregando = false;
@@ -66,7 +66,7 @@ export class Login {
     this.authService.loginComGoogle().subscribe({
       next: () => {
         this.carregando = false;
-        this.router.navigate(['/']);
+        this.router.navigateByUrl(this.destinoAposLogin());
       },
       error: (erro) => {
         this.carregando = false;
@@ -74,6 +74,12 @@ export class Login {
         console.error(erro);
       },
     });
+  }
+
+  /** Volta para a página que pediu o login (?returnUrl=/produto/...), só se for interna. */
+  private destinoAposLogin(): string {
+    const destino = this.router.parseUrl(this.router.url).queryParams['returnUrl'];
+    return typeof destino === 'string' && destino.startsWith('/') && !destino.startsWith('//') ? destino : '/';
   }
 
   abrirRecuperacao(): void {
