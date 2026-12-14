@@ -15,11 +15,16 @@ const db = vi.hoisted(() => ({ current: undefined as unknown as FakeFirestore })
 const authState = vi.hoisted(() => ({
   verifyIdToken: vi.fn(),
   getUser: vi.fn(),
+  setCustomUserClaims: vi.fn(),
 }));
 
 vi.mock('./config/firebase.js', () => ({
   getDb: () => db.current,
-  getAdminAuth: () => ({ verifyIdToken: authState.verifyIdToken, getUser: authState.getUser }),
+  getAdminAuth: () => ({
+    verifyIdToken: authState.verifyIdToken,
+    getUser: authState.getUser,
+    setCustomUserClaims: authState.setCustomUserClaims,
+  }),
 }));
 
 const steamState = vi.hoisted(() => ({ steamPrice: vi.fn() }));

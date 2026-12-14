@@ -18,6 +18,7 @@ import {
   type OrderStatus,
 } from '../services/order.js';
 import { toPublicReview, type ReviewDoc } from './reviews.js';
+import { setUserRole } from '../services/roles.js';
 
 const idSchema = z.string().regex(docIdPattern);
 const roleSchema = z.enum(['customer', 'admin']);
@@ -553,10 +554,7 @@ adminRouter.patch('/admin/users/:id/role', async (request, response, next) => {
       throw new HttpError(404, 'Usuário não encontrado.', 'user_not_found');
     }
 
-    const ref = getDb().collection('profiles').doc(id);
-    const previous = (await ref.get()).get('role') ?? 'customer';
-    const updated_at = nowIso();
-    await ref.set({ role, updated_at }, { merge: true });
+    const { previous } = await setUserRole(id, role);
     await recordAudit(
       { actor: adminId, action: 'user.role_changed', target_type: 'user', target_id: id, details: { from: previous, to: role } },
       request.log,

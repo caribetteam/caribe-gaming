@@ -96,3 +96,6 @@ applications** e use a *Private Key* em `EMAILJS_PRIVATE_KEY`.
 ## Scripts
 
 - `npm run seed:products`: grava as regras iniciais de `scripts/products.seed.json`.
+- `npm run set-admin -- <email-ou-uid> [admin|customer]`: dá ou tira o acesso de admin. Grava
+  `profiles/{uid}.role` e o custom claim `role` do token, que o site usa para mostrar o painel.
+  A pessoa precisa sair e entrar de novo no site.
