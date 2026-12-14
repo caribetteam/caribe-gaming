@@ -15,10 +15,13 @@ caribe-gaming/
 │   │   │   ├── env.ts
 │   │   │   ├── firebase.ts
 │   │   │   └── firestore-utils.ts
+│   │   ├── lib
+│   │   │   └── logger.ts
 │   │   ├── middleware
 │   │   │   ├── admin.ts
 │   │   │   ├── auth.ts
-│   │   │   └── error-handler.ts
+│   │   │   ├── error-handler.ts
+│   │   │   └── request-logger.ts
 │   │   ├── routes
 │   │   │   ├── admin.ts
 │   │   │   ├── favorites.ts
@@ -28,7 +31,7 @@ caribe-gaming/
 │   │   │   ├── rawg.ts
 │   │   │   └── webhooks.ts
 │   │   ├── services
-│   │   │   ├── asaas.ts
+│   │   │   ├── mercadopago.ts
 │   │   │   └── order.ts
 │   │   ├── types
 │   │   │   └── express.d.ts
@@ -690,6 +693,11 @@ const optionalSecret = [MASCARADO]
   z.string().min(1).optional(),
 );
 
+const optionalUrl = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.string().url().optional(),
+);
+
 const envSchema = z.object({
   APP_MODE: z.enum(['local', 'integrated']).default('local'),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -697,9 +705,13 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: optionalSecret,
   FIREBASE_CLIENT_EMAIL: optionalSecret,
   FIREBASE_PRIVATE_KEY: [MASCARADO],
-  ASAAS_API_URL: z.string().url().default('https://api-sandbox.asaas.com/v3'),
-  ASAAS_API_KEY: [MASCARADO],
-  ASAAS_WEBHOOK_TOKEN: [MASCARADO],
+  MERCADOPAGO_API_URL: z.string().url().default('https://api.mercadopago.com'),
+  MERCADOPAGO_ACCESS_TOKEN: [MASCARADO],
+  MERCADOPAGO_WEBHOOK_SECRET: [MASCARADO],
+  // URL pública desta API, usada como notification_url do webhook (opcional em localhost).
+  BACKEND_PUBLIC_URL: optionalUrl,
+  // URL pública do site, para onde o Mercado Pago devolve o cliente.
+  PUBLIC_APP_URL: z.string().url().default('http://localhost:4200'),
   RAWG_API_KEY: [MASCARADO],
   RAWG_API_URL: z.string().url().default('https://api.rawg.io/api'),
 });
@@ -717,8 +729,8 @@ if (values.APP_MODE === 'integrated') {
     'FIREBASE_PROJECT_ID',
     'FIREBASE_CLIENT_EMAIL',
     'FIREBASE_PRIVATE_KEY',
-    'ASAAS_API_KEY',
-    'ASAAS_WEBHOOK_TOKEN',
+    'MERCADOPAGO_ACCESS_TOKEN',
+    'MERCADOPAGO_WEBHOOK_SECRET',
   ] as const;
 
   const missing = requiredIntegrated.filter((key) => !values[key]);
@@ -740,9 +752,11 @@ export const env = {
   firebaseClientEmail: values.FIREBASE_CLIENT_EMAIL,
   // .env files usually store the PEM key with escaped newlines.
   firebasePrivateKey: [MASCARADO], '\n'),
-  asaasApiUrl: values.ASAAS_API_URL,
-  asaasApiKey: [MASCARADO],
-  asaasWebhookToken: [MASCARADO],
+  mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
+  mercadoPagoAccessToken: [MASCARADO],
+  mercadoPagoWebhookSecret: [MASCARADO],
+  backendPublicUrl: values.BACKEND_PUBLIC_URL?.replace(/\/$/, ''),
+  publicAppUrl: values.PUBLIC_APP_URL.replace(/\/$/, ''),
   rawgApiKey: [MASCARADO],
   rawgApiUrl: values.RAWG_API_URL,
 } as const;
@@ -840,6 +854,113 @@ export async function loadProductSummaries(
 }
 
 
+===== backend/src/lib/logger.ts =====
+import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
+import { join } from 'node:path';
+
+/**
+ * Logger estruturado do backend.
+ * - Console: linha legível (`hora NÍVEL mensagem {contexto}`).
+ * - Arquivo: JSON por linha em LOG_DIR/backend-AAAA-MM-DD.log (um arquivo por dia).
+ * - Campos sensíveis (tokens, senhas, CPF...) são mascarados antes de sair.
+ */
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogContext = Record<string, unknown>;
+
+const levelWeight: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+
+const isTest = Boolean(process.env['VITEST']);
+const minLevel: LogLevel = parseLevel(process.env['LOG_LEVEL']) ?? (isTest ? 'error' : 'info');
+const logDir = process.env['LOG_DIR'] || 'logs';
+const fileEnabled = !isTest && process.env['LOG_TO_FILE'] !== 'false';
+
+const SENSITIVE_KEY =
+  [MASCARADO];
+
+function parseLevel(value: string | undefined): LogLevel | undefined {
+  return value && value in levelWeight ? (value as LogLevel) : undefined;
+}
+
+function redact(value: unknown, depth = 0): unknown {
+  if (value instanceof Error) {
+    return { name: value.name, message: value.message, stack: value.stack };
+  }
+  if (Array.isArray(value)) {
+    return depth > 5 ? '[…]' : value.map((item) => redact(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    if (depth > 5) return '[…]';
+    return Object.fromEntries(
+      Object.entries(value).map(([key, inner]) => [
+        key,
+        SENSITIVE_KEY.test(key) ? '[REDACTED]' : redact(inner, depth + 1),
+      ]),
+    );
+  }
+  return value;
+}
+
+let stream: WriteStream | undefined;
+let streamDay = '';
+
+function fileStream(day: string): WriteStream | undefined {
+  if (!fileEnabled) return undefined;
+  if (stream && streamDay === day) return stream;
+  try {
+    mkdirSync(logDir, { recursive: true });
+    stream?.end();
+    stream = createWriteStream(join(logDir, `backend-${day}.log`), { flags: 'a' });
+    stream.on('error', () => {
+      stream = undefined; // disco cheio / sem permissão: segue só no console
+    });
+    streamDay = day;
+    return stream;
+  } catch {
+    return undefined;
+  }
+}
+
+function write(level: LogLevel, message: string, context: LogContext): void {
+  if (levelWeight[level] < levelWeight[minLevel]) return;
+
+  const time = new Date().toISOString();
+  const safe = redact(context) as LogContext;
+  const entry = { time, level, msg: message, ...safe };
+
+  fileStream(time.slice(0, 10))?.write(`${JSON.stringify(entry)}\n`);
+
+  const extra = Object.keys(safe).length > 0 ? ` ${JSON.stringify(safe)}` : '';
+  const line = `${time} ${level.toUpperCase().padEnd(5)} ${message}${extra}`;
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+}
+
+export interface Logger {
+  debug(message: string, context?: LogContext): void;
+  info(message: string, context?: LogContext): void;
+  warn(message: string, context?: LogContext): void;
+  error(message: string, context?: LogContext): void;
+  /** Logger que inclui `bindings` em todas as linhas (ex.: requestId, módulo). */
+  child(bindings: LogContext): Logger;
+}
+
+function createLogger(bindings: LogContext = {}): Logger {
+  const log = (level: LogLevel) => (message: string, context: LogContext = {}) =>
+    write(level, message, { ...bindings, ...context });
+  return {
+    debug: log('debug'),
+    info: log('info'),
+    warn: log('warn'),
+    error: log('error'),
+    child: (more) => createLogger({ ...bindings, ...more }),
+  };
+}
+
+export const logger = createLogger();
+
+
 ===== backend/src/middleware/admin.ts =====
 import type { NextFunction, Request, Response } from 'express';
 import { getDb } from '../config/firebase.js';
@@ -857,6 +978,7 @@ export async function requireAdmin(request: Request, _response: Response, next: 
       throw new HttpError(502, 'Não foi possível verificar a autorização.', 'admin_check_failed');
     }
     if (role !== 'admin') {
+      request.log.warn('admin access denied', { userId, path: request.originalUrl.split('?')[0] });
       throw new HttpError(403, 'Acesso administrativo obrigatório.', 'admin_required');
     }
 
@@ -900,7 +1022,10 @@ export async function requireAuth(request: Request, _response: Response, next: N
     let decoded;
     try {
       decoded = await auth.verifyIdToken(token);
-    } catch {
+    } catch (error) {
+      request.log.warn('invalid auth token', {
+        reason: (error as { code?: string }).code ?? 'unknown',
+      });
       next(new HttpError(401, 'Token de autenticação inválido.', 'invalid_token'));
       return;
     }
@@ -922,6 +1047,7 @@ export function getAuthenticatedUserId(request: Request): string {
 
 ===== backend/src/middleware/error-handler.ts =====
 import type { ErrorRequestHandler } from 'express';
+import { logger } from '../lib/logger.js';
 
 export class HttpError extends Error {
   constructor(
@@ -934,8 +1060,15 @@ export class HttpError extends Error {
   }
 }
 
-export const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
+export const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
+  const log = request.log ?? logger;
   if (error instanceof HttpError) {
+    // 4xx já aparece no log da requisição; 5xx merece o motivo detalhado.
+    if (error.statusCode >= 500) {
+      log.error('request failed', { code: error.code, message: error.message });
+    } else {
+      log.debug('request rejected', { code: error.code, message: error.message });
+    }
     response.status(error.statusCode).json({
       error: {
         code: error.code,
@@ -945,7 +1078,7 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
     return;
   }
 
-  console.error('Unhandled backend error', error);
+  log.error('unhandled backend error', { error });
   response.status(500).json({
     error: {
       code: 'internal_error',
@@ -953,6 +1086,51 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
     },
   });
 };
+
+
+===== backend/src/middleware/request-logger.ts =====
+import { randomUUID } from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import { logger } from '../lib/logger.js';
+
+const REQUEST_ID = /^[\w.-]{1,100}$/;
+
+/** Dá um id a cada requisição (header x-request-id), expõe `request.log` e registra o resultado. */
+export function requestLogger(request: Request, response: Response, next: NextFunction) {
+  const incoming = request.header('x-request-id');
+  const requestId = incoming && REQUEST_ID.test(incoming) ? incoming : randomUUID();
+  const started = process.hrtime.bigint();
+
+  request.requestId = requestId;
+  request.log = logger.child({ requestId });
+  response.setHeader('x-request-id', requestId);
+
+  // originalUrl mantém o prefixo (/api); a query string fica de fora (pode carregar ids/tokens)
+  const path = request.originalUrl.split('?')[0] ?? request.originalUrl;
+
+  response.on('finish', () => {
+    const durationMs = Number(process.hrtime.bigint() - started) / 1e6;
+    const context = {
+      method: request.method,
+      path,
+      status: response.statusCode,
+      durationMs: Math.round(durationMs * 10) / 10,
+      userId: request.userId,
+      ip: request.ip,
+    };
+    if (path === '/health') {
+      request.log.debug('request', context);
+    } else if (response.statusCode >= 500) {
+      request.log.error('request', context);
+    } else if (response.statusCode >= 400) {
+      request.log.warn('request', context);
+    } else {
+      request.log.info('request', context);
+    }
+  });
+
+  next();
+}
 
 
 ===== backend/src/routes/admin.ts =====
@@ -1077,6 +1255,12 @@ adminRouter.post('/admin/products', async (request, response, next) => {
         ? error
         : new HttpError(400, 'Não foi possível criar o produto.', 'admin_product_create_failed');
     }
+    request.log.info('admin audit: product created', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+      slug: input.slug,
+      priceCents: input.price_cents,
+    });
     response.status(201).json({ product: { id, ...data } });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -1110,6 +1294,11 @@ adminRouter.patch('/admin/products/:id', async (request, response, next) => {
     if (!product) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
+    request.log.info('admin audit: product updated', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+      fields: Object.keys(input),
+    });
     response.json({ product });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -1138,6 +1327,10 @@ adminRouter.delete('/admin/products/:id', async (request, response, next) => {
     if (!found) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
+    request.log.info('admin audit: product deactivated', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+    });
     response.json({ product: { id, active: false } });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -1158,7 +1351,7 @@ adminRouter.get('/admin/orders', async (_request, response, next) => {
         status: order['status'],
         total_cents: order['total_cents'],
         payment_method: order['payment_method'],
-        asaas_payment_id: order['asaas_payment_id'] ?? null,
+        mp_payment_id: order['mp_payment_id'] ?? null,
         created_at: order['created_at'],
         updated_at: order['updated_at'],
       }));
@@ -1189,14 +1382,21 @@ adminRouter.patch('/admin/orders/:id/status', async (request, response, next) =>
         }
         const changes = { status, updated_at: nowIso() };
         transaction.update(ref, changes);
-        return { ...withId<Record<string, unknown>>(snapshot), ...changes };
+        return { ...withId<Record<string, unknown>>(snapshot), ...changes, previous_status: currentStatus };
       });
     } catch (error) {
       throw error instanceof HttpError
         ? error
         : new HttpError(502, 'Não foi possível atualizar o pedido.', 'admin_order_update_failed');
     }
-    response.json({ order });
+    const { previous_status: from, ...publicOrder } = order;
+    request.log.info('admin audit: order status changed', {
+      adminId: getAuthenticatedUserId(request),
+      orderId: id,
+      from,
+      to: status,
+    });
+    response.json({ order: publicOrder });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Status ou pedido inválido.', 'invalid_order_status')
@@ -1256,6 +1456,11 @@ adminRouter.patch('/admin/users/:id/role', async (request, response, next) => {
     } catch {
       throw new HttpError(400, 'Não foi possível atualizar o perfil.', 'admin_user_role_update_failed');
     }
+    request.log.info('admin audit: user role changed', {
+      adminId: getAuthenticatedUserId(request),
+      targetUserId: id,
+      role,
+    });
     response.json({
       user: { id, display_name: authUser.displayName ?? null, role, updated_at },
     });
@@ -1384,7 +1589,9 @@ healthRouter.get('/health', (_request, response) => {
 
 ===== backend/src/routes/orders.ts =====
 import { Router } from 'express';
-import { createOrder, createOrderSchema } from '../services/order.js';
+import { z } from 'zod';
+import { docIdPattern } from '../config/firestore-utils.js';
+import { createOrder, createOrderSchema, getOrderForUser, reconcilePayment } from '../services/order.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 
@@ -1393,18 +1600,55 @@ export const ordersRouter = Router();
 ordersRouter.post('/orders', requireAuth, async (request, response, next) => {
   try {
     const input = createOrderSchema.parse(request.body);
-    const order = await createOrder(getAuthenticatedUserId(request), input);
+    const order = await createOrder(getAuthenticatedUserId(request), input, request.log);
     response.status(201).json({ order });
   } catch (error) {
     next(
-      error instanceof HttpError
-        ? error
-        : error instanceof Error && error.name === 'ZodError'
-          ? new HttpError(400, 'Dados do pedido inválidos.', 'invalid_order_request')
-          : error,
+      error instanceof z.ZodError
+        ? new HttpError(400, 'Dados do pedido inválidos.', 'invalid_order_request')
+        : error,
     );
   }
 });
+
+/**
+ * Consulta um pedido do usuário. Na volta do Mercado Pago o site manda o `payment_id`
+ * recebido na URL: o backend confere esse pagamento na API do Mercado Pago antes de
+ * responder (necessário em localhost, onde o webhook não chega).
+ */
+ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => {
+  try {
+    const userId = getAuthenticatedUserId(request);
+    const orderId = z.string().regex(docIdPattern).parse(request.params['id']);
+    const paymentId = z
+      .string()
+      .regex(/^\d{1,30}$/)
+      .optional()
+      .parse(request.query['payment_id'] || undefined);
+
+    const order = await getOrderForUser(userId, orderId);
+    if (!order) {
+      throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+    }
+
+    if (paymentId) {
+      const result = await reconcilePayment(paymentId, request.log.child({ userId }));
+      if (result && result.orderId !== orderId) {
+        request.log.warn('payment belongs to another order', { orderId, paymentId });
+        throw new HttpError(409, 'Este pagamento não pertence ao pedido.', 'payment_order_mismatch');
+      }
+    }
+
+    response.json({ order: paymentId ? await getOrderForUser(userId, orderId) : order });
+  } catch (error) {
+    next(
+      error instanceof z.ZodError
+        ? new HttpError(400, 'Pedido ou pagamento inválido.', 'invalid_order_query')
+        : error,
+    );
+  }
+});
+
 
 ===== backend/src/routes/products.ts =====
 import { Router } from 'express';
@@ -1498,7 +1742,10 @@ productsRouter.get('/products/:slug', async (request, response, next) => {
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
+
+const log = logger.child({ module: 'rawg' });
 
 const gameIdSchema = z.union([
   z.coerce.number().int().positive(),
@@ -1514,12 +1761,16 @@ async function proxyRawg(path: string, response: Parameters<NonNullable<Paramete
 
   const url = new URL(`${env.rawgApiUrl.replace(/\/$/, '')}${path}`);
   url.searchParams.set('key', env.rawgApiKey);
+  const started = Date.now();
   const upstream = await fetch(url);
+  const context = { path, status: upstream.status, durationMs: Date.now() - started };
 
   if (!upstream.ok) {
+    log.error('rawg request failed', context);
     throw new HttpError(502, 'Não foi possível carregar os dados externos do jogo.', 'rawg_request_failed');
   }
 
+  log.debug('rawg request', context);
   response.json(await upstream.json());
 }
 
@@ -1548,246 +1799,280 @@ rawgRouter.get('/rawg/games/:id/screenshots', async (request, response, next) =>
 
 ===== backend/src/routes/webhooks.ts =====
 import { Router } from 'express';
-import { z } from 'zod';
 import { env } from '../config/env.js';
-import { getDb } from '../config/firebase.js';
-import { nowIso } from '../config/firestore-utils.js';
 import { HttpError } from '../middleware/error-handler.js';
+import { MercadoPagoService } from '../services/mercadopago.js';
+import { reconcilePayment } from '../services/order.js';
 
-const webhookSchema = z.object({
-  event: z.string().min(1),
-  payment: z.object({
-    id: z.string().min(1),
-    status: z.string().min(1),
-  }),
+export const webhooksRouter = Router();
+
+/**
+ * Notificações do Mercado Pago (Webhooks). Formato:
+ *   POST /api/webhooks/mercado-pago?data.id=<paymentId>&type=payment
+ *   headers: x-signature: ts=...,v1=...   x-request-id: ...
+ * Respostas 2xx encerram as tentativas do Mercado Pago; 5xx fazem ele tentar de novo.
+ */
+webhooksRouter.post('/webhooks/mercado-pago', async (request, response, next) => {
+  const log = request.log.child({ module: 'webhook', provider: 'mercadopago' });
+  try {
+    if (env.appMode !== 'integrated' || !env.mercadoPagoWebhookSecret) {
+      throw new HttpError(
+        503,
+        'Webhook do Mercado Pago não está configurado neste ambiente.',
+        'webhook_unavailable',
+      );
+    }
+
+    const body = (request.body ?? {}) as { type?: unknown; action?: unknown; data?: { id?: unknown } };
+    const dataId = String(request.query['data.id'] ?? body.data?.id ?? '');
+    const type = String(request.query['type'] ?? body.type ?? request.query['topic'] ?? '');
+
+    if (!dataId) {
+      log.warn('webhook without data.id', { type });
+      throw new HttpError(400, 'Notificação inválida.', 'invalid_webhook_payload');
+    }
+
+    const mercadoPago = new MercadoPagoService();
+    const valid = mercadoPago.isValidWebhookSignature({
+      dataId,
+      requestId: request.header('x-request-id'),
+      signature: request.header('x-signature'),
+    });
+    if (!valid) {
+      log.warn('webhook signature rejected', { dataId, type });
+      throw new HttpError(401, 'Assinatura de webhook inválida.', 'invalid_webhook_signature');
+    }
+
+    log.info('webhook received', { dataId, type, action: body.action });
+    if (type !== 'payment') {
+      response.status(200).json({ received: true, ignored: true });
+      return;
+    }
+
+    const result = await reconcilePayment(dataId, log);
+    response.status(200).json({ received: true, orderStatus: result?.status ?? null });
+  } catch (error) {
+    next(error);
+  }
 });
 
-const statusRank: Record<string, number> = {
-  pending: 10,
-  payment_pending: 20,
-  failed: 30,
-  cancelled: 30,
-  paid: 40,
-  completed: 50,
+
+===== backend/src/services/mercadopago.ts =====
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { env } from '../config/env.js';
+import { logger } from '../lib/logger.js';
+import { HttpError } from '../middleware/error-handler.js';
+
+const log = logger.child({ module: 'mercadopago' });
+
+export type PaymentMethod = 'pix' | 'cartao' | 'boleto';
+
+export interface PreferenceItem {
+  id: string;
+  title: string;
+  quantity: number;
+  unitPriceCents: number;
+}
+
+export interface CreatePreferenceInput {
+  orderId: string;
+  orderNumber: string;
+  items: PreferenceItem[];
+  paymentMethod: PaymentMethod;
+  payer: { name: string; email: string; cpfCnpj: string };
+}
+
+export interface MercadoPagoPreference {
+  id: string;
+  init_point: string;
+  sandbox_init_point?: string;
+}
+
+export interface MercadoPagoPayment {
+  id: number;
+  status: string;
+  status_detail?: string;
+  external_reference?: string | null;
+  transaction_amount: number;
+  payment_type_id?: string;
+}
+
+// Tipos que o Checkout Pro deixa de oferecer, para respeitar o método escolhido no site.
+const EXCLUDED_TYPES: Record<PaymentMethod, string[]> = {
+  pix: ['credit_card', 'debit_card', 'ticket', 'prepaid_card'],
+  cartao: ['ticket', 'bank_transfer', 'atm'],
+  boleto: ['credit_card', 'debit_card', 'bank_transfer', 'prepaid_card'],
 };
 
-function mapPaymentStatus(status: string): 'payment_pending' | 'paid' | 'failed' | null {
+export class MercadoPagoService {
+  ensureAvailable(): void {
+    if (env.appMode !== 'integrated' || !env.mercadoPagoAccessToken) {
+      throw new HttpError(
+        503,
+        'Pagamentos via Mercado Pago não estão configurados neste ambiente.',
+        'payments_unavailable',
+      );
+    }
+  }
+
+  /** Credenciais de teste (TEST-...) usam o checkout sandbox. */
+  checkoutUrl(preference: MercadoPagoPreference): string {
+    const isTest = env.mercadoPagoAccessToken?.startsWith('TEST-');
+    return (isTest ? preference.sandbox_init_point : undefined) ?? preference.init_point;
+  }
+
+  async createPreference(input: CreatePreferenceInput): Promise<MercadoPagoPreference> {
+    this.ensureAvailable();
+    const document = input.payer.cpfCnpj;
+    const notificationUrl = env.backendPublicUrl
+      ? `${env.backendPublicUrl}/api/webhooks/mercado-pago`
+      : undefined;
+    if (!notificationUrl) {
+      log.warn('BACKEND_PUBLIC_URL not set: webhook will not be called, status depends on the return page', {
+        orderId: input.orderId,
+      });
+    }
+
+    return this.request<MercadoPagoPreference>('/checkout/preferences', {
+      method: 'POST',
+      // Mesma chave = mesma preferência, caso a requisição seja repetida.
+      headers: { 'X-Idempotency-Key': input.orderId },
+      body: JSON.stringify({
+        items: input.items.map((item) => ({
+          id: item.id,
+          title: item.title,
+          quantity: item.quantity,
+          unit_price: item.unitPriceCents / 100,
+          currency_id: 'BRL',
+        })),
+        payer: {
+          name: input.payer.name,
+          email: input.payer.email,
+          identification: { type: document.length === 14 ? 'CNPJ' : 'CPF', number: document },
+        },
+        payment_methods: {
+          excluded_payment_types: EXCLUDED_TYPES[input.paymentMethod].map((id) => ({ id })),
+        },
+        external_reference: input.orderId,
+        statement_descriptor: 'CARIBE GAMING',
+        back_urls: {
+          success: `${env.publicAppUrl}/checkout?status=approved&order=${input.orderId}`,
+          pending: `${env.publicAppUrl}/checkout?status=pending&order=${input.orderId}`,
+          failure: `${env.publicAppUrl}/checkout?status=failure&order=${input.orderId}`,
+        },
+        // auto_return exige back_url https pública
+        ...(env.publicAppUrl.startsWith('https://') ? { auto_return: 'approved' } : {}),
+        ...(notificationUrl ? { notification_url: notificationUrl } : {}),
+        metadata: { order_number: input.orderNumber },
+      }),
+    });
+  }
+
+  async getPayment(paymentId: string): Promise<MercadoPagoPayment> {
+    this.ensureAvailable();
+    return this.request<MercadoPagoPayment>(`/v1/payments/${encodeURIComponent(paymentId)}`, {
+      method: 'GET',
+    });
+  }
+
+  /**
+   * Valida o header x-signature do webhook (HMAC-SHA256 do manifesto
+   * `id:<data.id>;request-id:<x-request-id>;ts:<ts>;`).
+   */
+  isValidWebhookSignature(params: {
+    dataId: string;
+    requestId: string | undefined;
+    signature: string | undefined;
+  }): boolean {
+    const secret = [MASCARADO];
+    if (!secret || !params.signature) return false;
+
+    const parts = Object.fromEntries(
+      params.signature.split(',').map((part) => {
+        const [key, ...rest] = part.trim().split('=');
+        return [key, rest.join('=')];
+      }),
+    );
+    if (!parts['ts'] || !parts['v1']) return false;
+
+    let manifest = `id:${params.dataId.toLowerCase()};`;
+    if (params.requestId) manifest += `request-id:${params.requestId};`;
+    manifest += `ts:${parts['ts']};`;
+
+    const expected = createHmac('sha256', secret).update(manifest).digest('hex');
+    const received = String(parts['v1']);
+    return (
+      expected.length === received.length &&
+      timingSafeEqual(Buffer.from(expected), Buffer.from(received))
+    );
+  }
+
+  private async request<T>(path: string, init: RequestInit): Promise<T> {
+    const started = Date.now();
+    const method = init.method ?? 'GET';
+    try {
+      const response = await fetch(`${env.mercadoPagoApiUrl}${path}`, {
+        ...init,
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+          authorization: `Bearer ${env.mercadoPagoAccessToken}`,
+          ...init.headers,
+        },
+      });
+
+      const body: unknown = await response.json().catch(() => undefined);
+      const durationMs = Date.now() - started;
+      if (!response.ok) {
+        log.error('mercadopago request failed', { method, path, status: response.status, durationMs, body });
+        throw new HttpError(
+          502,
+          'O Mercado Pago recusou a operação de pagamento.',
+          'mercadopago_request_failed',
+        );
+      }
+
+      log.info('mercadopago request', { method, path, status: response.status, durationMs });
+      return body as T;
+    } catch (error) {
+      if (error instanceof HttpError) {
+        throw error;
+      }
+      log.error('mercadopago unavailable', { method, path, durationMs: Date.now() - started, error });
+      throw new HttpError(502, 'Não foi possível conectar ao Mercado Pago.', 'mercadopago_unavailable');
+    }
+  }
+}
+
+/** Status do Mercado Pago → status do pedido. */
+export function mapPaymentStatus(status: string): 'payment_pending' | 'paid' | 'failed' | null {
   switch (status) {
-    case 'PENDING':
-    case 'AWAITING_RISK_ANALYSIS':
+    case 'pending':
+    case 'in_process':
+    case 'authorized':
       return 'payment_pending';
-    case 'RECEIVED':
-    case 'CONFIRMED':
+    case 'approved':
       return 'paid';
-    case 'OVERDUE':
-    case 'REFUNDED':
-    case 'CHARGEBACK':
-    case 'DELETED':
+    case 'rejected':
+    case 'cancelled':
+    case 'refunded':
+    case 'charged_back':
       return 'failed';
     default:
       return null;
   }
 }
 
-export const webhooksRouter = Router();
-
-webhooksRouter.post('/webhooks/asaas', async (request, response, next) => {
-  try {
-    if (env.appMode !== 'integrated' || !env.asaasWebhookToken) {
-      throw new HttpError(
-        503,
-        'Webhook Asaas não está configurado neste ambiente.',
-        'webhook_unavailable',
-      );
-    }
-
-    if (request.header('asaas-access-token') !== env.asaasWebhookToken) {
-      throw new HttpError(401, 'Token de webhook inválido.', 'invalid_webhook_token');
-    }
-
-    const payload = webhookSchema.parse(request.body);
-    const nextStatus = mapPaymentStatus(payload.payment.status);
-    if (!nextStatus) {
-      response.status(204).send();
-      return;
-    }
-
-    const db = getDb();
-    let orderRef;
-    try {
-      const snapshot = await db
-        .collection('orders')
-        .where('asaas_payment_id', '==', payload.payment.id)
-        .limit(1)
-        .get();
-      orderRef = snapshot.docs[0]?.ref;
-    } catch {
-      throw new HttpError(
-        502,
-        'Não foi possível localizar o pedido.',
-        'webhook_order_lookup_failed',
-      );
-    }
-    if (!orderRef) {
-      response.status(204).send();
-      return;
-    }
-
-    try {
-      // Transação: só avança o status se ninguém alterou o pedido no meio do caminho.
-      await db.runTransaction(async (transaction) => {
-        const current = await transaction.get(orderRef);
-        const currentStatus = current.get('status') as string | undefined;
-        if ((statusRank[nextStatus] ?? 0) <= (statusRank[currentStatus ?? ''] ?? 0)) {
-          return;
-        }
-        transaction.update(orderRef, { status: nextStatus, updated_at: nowIso() });
-      });
-    } catch {
-      throw new HttpError(
-        502,
-        'Não foi possível atualizar o pedido.',
-        'webhook_order_update_failed',
-      );
-    }
-
-    response.status(204).send();
-  } catch (error) {
-    next(
-      error instanceof z.ZodError
-        ? new HttpError(400, 'Payload de webhook inválido.', 'invalid_webhook_payload')
-        : error,
-    );
-  }
-});
-
-===== backend/src/services/asaas.ts =====
-import { env } from '../config/env.js';
-import { HttpError } from '../middleware/error-handler.js';
-
-interface AsaasCustomerResponse {
-  id: string;
-}
-
-interface AsaasPaymentResponse {
-  id: string;
-  status: string;
-  invoiceUrl?: string;
-  bankSlipUrl?: string;
-}
-
-interface CreateCustomerInput {
-  name: string;
-  email: string;
-  cpfCnpj: string;
-}
-
-interface CreatePaymentInput {
-  customerId: string;
-  billingType: 'PIX' | 'CREDIT_CARD' | 'BOLETO';
-  valueCents: number;
-  description: string;
-}
-
-export class AsaasService {
-  ensureAvailable(): void {
-    if (env.appMode !== 'integrated' || !env.asaasApiKey) {
-      throw new HttpError(
-        503,
-        'Pagamentos em Sandbox não estão configurados neste ambiente.',
-        'payments_unavailable',
-      );
-    }
-  }
-
-  async createCustomer(input: CreateCustomerInput): Promise<AsaasCustomerResponse> {
-    this.ensureAvailable();
-    return this.request<AsaasCustomerResponse>('/customers', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: input.name,
-        email: input.email,
-        cpfCnpj: input.cpfCnpj,
-      }),
-    });
-  }
-
-  async createPayment(input: CreatePaymentInput): Promise<AsaasPaymentResponse> {
-    this.ensureAvailable();
-    return this.request<AsaasPaymentResponse>('/payments', {
-      method: 'POST',
-      body: JSON.stringify({
-        customer: input.customerId,
-        billingType: input.billingType,
-        value: input.valueCents / 100,
-        dueDate: this.tomorrow(),
-        description: input.description,
-      }),
-    });
-  }
-
-  private async request<T>(path: string, init: RequestInit): Promise<T> {
-    try {
-      const response = await fetch(`${env.asaasApiUrl}${path}`, {
-        ...init,
-        headers: {
-          accept: 'application/json',
-          'content-type': 'application/json',
-          access_token: [MASCARADO],
-          ...init.headers,
-        },
-      });
-
-      const body: unknown = await response.json().catch(() => undefined);
-      if (!response.ok) {
-        console.error('Asaas request failed', {
-          path,
-          status: response.status,
-          body,
-        });
-        throw new HttpError(502, 'O Asaas recusou a operação de pagamento.', 'asaas_request_failed');
-      }
-
-      return body as T;
-    } catch (error) {
-      if (error instanceof HttpError) {
-        throw error;
-      }
-      console.error('Asaas request unavailable', { path, error });
-      throw new HttpError(502, 'Não foi possível conectar ao Asaas Sandbox.', 'asaas_unavailable');
-    }
-  }
-
-  private tomorrow(): string {
-    const date = new Date();
-    date.setUTCDate(date.getUTCDate() + 1);
-    return date.toISOString().slice(0, 10);
-  }
-}
-
-export function asaasBillingType(
-  method: string,
-): 'PIX' | 'CREDIT_CARD' | 'BOLETO' {
-  switch (method) {
-    case 'pix':
-      return 'PIX';
-    case 'cartao':
-      return 'CREDIT_CARD';
-    case 'boleto':
-      return 'BOLETO';
-    default:
-      throw new HttpError(400, 'Método de pagamento inválido.', 'invalid_payment_method');
-  }
-}
 
 ===== backend/src/services/order.ts =====
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { getDb } from '../config/firebase.js';
-import { nowIso } from '../config/firestore-utils.js';
+import { docIdPattern, nowIso } from '../config/firestore-utils.js';
+import { logger, type Logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { gerarChaveDemonstracao, gerarNumeroPedido } from '../utils/generator.js';
-import { AsaasService, asaasBillingType } from './asaas.js';
+import { MercadoPagoService, mapPaymentStatus } from './mercadopago.js';
 
 // Preços enviados pelo cliente são ignorados: o total é sempre recalculado a partir de `products`.
 export const createOrderSchema = z.object({
@@ -1819,18 +2104,32 @@ export interface OrderItem {
   activation_keys: [MASCARADO];
 }
 
+export type OrderStatus = 'pending' | 'payment_pending' | 'paid' | 'failed' | 'cancelled' | 'completed';
+
+export const orderStatusRank: Record<OrderStatus, number> = {
+  pending: 10,
+  payment_pending: 20,
+  failed: 30,
+  cancelled: 30,
+  paid: 40,
+  completed: 50,
+};
+
 export interface OrderDoc {
   order_number: string;
   user_id: string;
   idempotency_key: string;
-  status: 'pending' | 'payment_pending' | 'paid' | 'failed' | 'cancelled' | 'completed';
+  status: OrderStatus;
   total_cents: number;
   payment_method: CreateOrderInput['paymentMethod'];
+  payment_provider: 'mercadopago';
   customer_email: string;
   items: OrderItem[];
-  asaas_customer_id: string | null;
-  asaas_payment_id: string | null;
+  mp_preference_id: string | null;
+  mp_payment_id: string | null;
+  mp_payment_status: string | null;
   payment_url: string | null;
+  paid_at?: string;
   created_at: string;
   updated_at: string;
 }
@@ -1838,10 +2137,10 @@ export interface OrderDoc {
 export interface CreatedOrder {
   id: string;
   order_number: string;
-  status: OrderDoc['status'];
+  status: OrderStatus;
   total_cents: number;
   payment_method: OrderDoc['payment_method'];
-  asaas_payment_id: string | null;
+  mp_payment_id: string | null;
   payment_url: string | null;
 }
 
@@ -1852,7 +2151,7 @@ function toCreatedOrder(id: string, order: OrderDoc): CreatedOrder {
     status: order.status,
     total_cents: order.total_cents,
     payment_method: order.payment_method,
-    asaas_payment_id: order.asaas_payment_id,
+    mp_payment_id: order.mp_payment_id ?? null,
     payment_url: order.payment_url,
   };
 }
@@ -1878,17 +2177,23 @@ async function resolveProduct(productId: string): Promise<ResolvedProduct | null
   return { id: snapshot.id, name: data['name'], price_cents: data['price_cents'] };
 }
 
-export async function createOrder(userId: string, input: CreateOrderInput): Promise<CreatedOrder> {
-  const asaas = new AsaasService();
-  asaas.ensureAvailable();
+export async function createOrder(
+  userId: string,
+  input: CreateOrderInput,
+  log: Logger = logger,
+): Promise<CreatedOrder> {
+  const mercadoPago = new MercadoPagoService();
+  mercadoPago.ensureAvailable();
 
   const db = getDb();
   // Mesmo usuário + mesma chave = mesmo pedido (repetir o POST não gera cobrança nova).
   const orderId = createHash('sha256').update(`${userId}:${input.idempotencyKey}`).digest('hex').slice(0, 40);
   const orderRef = db.collection('orders').doc(orderId);
+  const orderLog = log.child({ orderId, userId });
 
   const existing = await orderRef.get();
   if (existing.exists) {
+    orderLog.info('order idempotent replay');
     return toCreatedOrder(orderId, existing.data() as OrderDoc);
   }
 
@@ -1896,6 +2201,7 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
   for (const item of input.items) {
     const product = await resolveProduct(item.productId);
     if (!product) {
+      orderLog.warn('order rejected: product unavailable', { productId: item.productId });
       throw new HttpError(400, `Produto indisponível: ${item.productId}.`, 'order_product_unavailable');
     }
     items.push({
@@ -1920,10 +2226,12 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
     status: 'pending',
     total_cents: totalCents,
     payment_method: input.paymentMethod,
+    payment_provider: 'mercadopago',
     customer_email: input.customer.email,
     items,
-    asaas_customer_id: null,
-    asaas_payment_id: null,
+    mp_preference_id: null,
+    mp_payment_id: null,
+    mp_payment_status: null,
     payment_url: null,
     created_at: now,
     updated_at: now,
@@ -1935,31 +2243,48 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
   } catch {
     const concurrent = await orderRef.get();
     if (concurrent.exists) {
+      orderLog.info('order idempotent replay (concurrent)');
       return toCreatedOrder(orderId, concurrent.data() as OrderDoc);
     }
+    orderLog.error('order persist failed');
     throw new HttpError(502, 'Não foi possível registrar o pedido.', 'order_persist_failed');
   }
+  orderLog.info('order created', {
+    orderNumber: order.order_number,
+    totalCents,
+    paymentMethod: input.paymentMethod,
+    items: items.map((item) => ({ productId: item.product_id, quantity: item.quantity })),
+  });
 
   try {
-    const customer = await asaas.createCustomer(input.customer);
-    const payment = await asaas.createPayment({
-      customerId: customer.id,
-      billingType: asaasBillingType(input.paymentMethod),
-      valueCents: totalCents,
-      description: `Pedido Caribe Gaming ${order.order_number}`,
+    const preference = await mercadoPago.createPreference({
+      orderId,
+      orderNumber: order.order_number,
+      paymentMethod: input.paymentMethod,
+      payer: input.customer,
+      // Itens gratuitos não passam pelo gateway (o Mercado Pago recusa preço 0).
+      items: items
+        .filter((item) => item.unit_price_cents > 0)
+        .map((item) => ({
+          id: item.product_id,
+          title: item.name,
+          quantity: item.quantity,
+          unitPriceCents: item.unit_price_cents,
+        })),
     });
 
     const changes = {
       status: 'payment_pending' as const,
-      asaas_customer_id: customer.id,
-      asaas_payment_id: payment.id,
-      payment_url: payment.invoiceUrl ?? payment.bankSlipUrl ?? null,
+      mp_preference_id: preference.id,
+      payment_url: mercadoPago.checkoutUrl(preference),
       updated_at: nowIso(),
     };
     await orderRef.update(changes);
+    orderLog.info('order awaiting payment', { preferenceId: preference.id });
     return toCreatedOrder(orderId, { ...order, ...changes });
   } catch (error) {
     await orderRef.update({ status: 'failed', updated_at: nowIso() }).catch(() => undefined);
+    orderLog.error('order payment setup failed', { error });
     if (error instanceof HttpError) {
       throw error;
     }
@@ -1967,12 +2292,102 @@ export async function createOrder(userId: string, input: CreateOrderInput): Prom
   }
 }
 
+export interface ReconcileResult {
+  orderId: string;
+  status: OrderStatus;
+  changed: boolean;
+}
+
+/**
+ * Consulta o pagamento NA FONTE (API do Mercado Pago) e avança o pedido ligado a ele
+ * pelo external_reference. Idempotente: repetir não muda nada.
+ * Retorna null quando o pagamento não pertence a nenhum pedido válido.
+ */
+export async function reconcilePayment(
+  paymentId: string,
+  log: Logger = logger,
+): Promise<ReconcileResult | null> {
+  const payment = await new MercadoPagoService().getPayment(paymentId);
+  const orderId = String(payment.external_reference ?? '');
+  const payLog = log.child({ paymentId, orderId, mpStatus: payment.status });
+
+  if (!docIdPattern.test(orderId)) {
+    payLog.warn('payment without order reference ignored');
+    return null;
+  }
+
+  const db = getDb();
+  const orderRef = db.collection('orders').doc(orderId);
+
+  const result = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(orderRef);
+    if (!snapshot.exists) {
+      return { kind: 'not_found' as const };
+    }
+    const order = snapshot.data() as OrderDoc;
+
+    if (Math.round(Number(payment.transaction_amount) * 100) !== order.total_cents) {
+      return { kind: 'amount_mismatch' as const, expected: order.total_cents };
+    }
+
+    const nextStatus = mapPaymentStatus(payment.status);
+    if (!nextStatus || orderRank(nextStatus) <= orderRank(order.status)) {
+      return { kind: 'unchanged' as const, status: order.status };
+    }
+
+    const now = nowIso();
+    transaction.update(orderRef, {
+      status: nextStatus,
+      mp_payment_id: String(payment.id),
+      mp_payment_status: payment.status,
+      updated_at: now,
+      ...(nextStatus === 'paid' ? { paid_at: now } : {}),
+    });
+    return { kind: 'updated' as const, from: order.status, status: nextStatus };
+  });
+
+  switch (result.kind) {
+    case 'not_found':
+      payLog.warn('payment references unknown order');
+      return null;
+    case 'amount_mismatch':
+      payLog.error('payment amount does not match order total', {
+        paidCents: Math.round(Number(payment.transaction_amount) * 100),
+        expectedCents: result.expected,
+      });
+      return null;
+    case 'unchanged':
+      payLog.info('payment reconciled, order unchanged', { status: result.status });
+      return { orderId, status: result.status, changed: false };
+    case 'updated':
+      payLog.info('order status updated from payment', { from: result.from, to: result.status });
+      return { orderId, status: result.status, changed: true };
+  }
+}
+
+function orderRank(status: string): number {
+  return orderStatusRank[status as OrderStatus] ?? 0;
+}
+
+export async function getOrderForUser(userId: string, orderId: string): Promise<CreatedOrder | null> {
+  const snapshot = await getDb().collection('orders').doc(orderId).get();
+  const order = snapshot.data() as OrderDoc | undefined;
+  if (!snapshot.exists || !order || order.user_id !== userId) {
+    return null;
+  }
+  return toCreatedOrder(orderId, order);
+}
+
 
 ===== backend/src/types/express.d.ts =====
+import type { Logger } from '../lib/logger.js';
+
 declare global {
   namespace Express {
     interface Request {
       userId?: string;
+      requestId?: string;
+      log: Logger;
     }
   }
 }
@@ -2010,6 +2425,7 @@ export function gerarChaveDemonstracao(): string {
 
 
 ===== backend/src/app.spec.ts =====
+import { createHmac } from 'node:crypto';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
@@ -2017,8 +2433,8 @@ process.env['APP_MODE'] = 'integrated';
 process.env['FIREBASE_PROJECT_ID'] = 'test-project';
 process.env['FIREBASE_CLIENT_EMAIL'] = 'test@test-project.iam.gserviceaccount.com';
 process.env['FIREBASE_PRIVATE_KEY'] = 'test-private-key';
-process.env['ASAAS_API_KEY'] = 'test-asaas-key';
-process.env['ASAAS_WEBHOOK_TOKEN'] = 'test-webhook-token';
+process.env['MERCADOPAGO_ACCESS_TOKEN'] = 'TEST-access-token';
+process.env['MERCADOPAGO_WEBHOOK_SECRET'] = 'test-webhook-secret';
 
 const state = vi.hoisted(() => ({
   collection: vi.fn(),
@@ -2034,19 +2450,20 @@ vi.mock('./config/firebase.js', () => ({
   getAdminAuth: () => ({ verifyIdToken: [MASCARADO] }),
 }));
 
-const asaasState = vi.hoisted(() => ({
-  createCustomer: vi.fn(),
-  createPayment: vi.fn(),
+const mpState = vi.hoisted(() => ({
+  createPreference: vi.fn(),
+  getPayment: vi.fn(),
 }));
 
-vi.mock('./services/asaas.js', () => ({
-  AsaasService: class {
-    ensureAvailable() {}
-    createCustomer = asaasState.createCustomer;
-    createPayment = asaasState.createPayment;
-  },
-  asaasBillingType: () => 'PIX',
-}));
+// Só as chamadas HTTP ao Mercado Pago são simuladas; a validação de assinatura é a real.
+vi.mock('./services/mercadopago.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./services/mercadopago.js')>();
+  class MercadoPagoService extends original.MercadoPagoService {
+    override createPreference = mpState.createPreference;
+    override getPayment = mpState.getPayment;
+  }
+  return { ...original, MercadoPagoService };
+});
 
 const orderBody = {
   items: [{ productId: '271590', quantity: 2 }],
@@ -2055,13 +2472,25 @@ const orderBody = {
   customer: { name: 'Cliente Teste', email: 'cliente@example.com', cpfCnpj: '12345678901' },
 };
 
-function query(docs: unknown[]) {
-  const chain: Record<string, unknown> = {};
-  for (const method of ['where', 'orderBy', 'limit', 'doc']) {
-    chain[method] = vi.fn(() => chain);
-  }
-  chain['get'] = vi.fn(() => Promise.resolve({ docs, empty: docs.length === 0 }));
-  return chain;
+function signedWebhook(dataId: string, secret = '[MASCARADO]') {
+  const ts = '1700000000';
+  const requestId = 'req-1';
+  const v1 = createHmac('sha256', secret)
+    .update(`id:${dataId};request-id:${requestId};ts:${ts};`)
+    .digest('hex');
+  return { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': requestId };
+}
+
+function mockOrderTransaction(order: Record<string, unknown>) {
+  const transaction = {
+    get: vi.fn(() => Promise.resolve({ exists: true, data: () => order })),
+    update: vi.fn(),
+  };
+  state.collection.mockReturnValue({ doc: () => ({ id: 'order-1' }) });
+  state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
+    Promise.resolve(fn(transaction)),
+  );
+  return transaction;
 }
 
 describe('backend API', () => {
@@ -2081,6 +2510,7 @@ describe('backend API', () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('authentication_required');
+    expect(response.headers['x-request-id']).toBeTruthy();
   });
 
   it('returns 401 when the Firebase token is invalid', async () => {
@@ -2103,7 +2533,7 @@ describe('backend API', () => {
     expect(state.collection).not.toHaveBeenCalled();
   });
 
-  it('prices the order on the server, persists it and stores the Asaas payment', async () => {
+  it('prices the order on the server, persists it and creates a Mercado Pago preference', async () => {
     const orderRef = {
       get: vi.fn(() => Promise.resolve({ exists: false })),
       create: vi.fn(() => Promise.resolve()),
@@ -2123,8 +2553,11 @@ describe('backend API', () => {
             where: () => ({ limit: () => ({ get: () => Promise.resolve({ docs: [steamProduct] }) }) }),
           },
     );
-    asaasState.createCustomer.mockResolvedValue({ id: 'cus_1' });
-    asaasState.createPayment.mockResolvedValue({ id: 'pay_1', status: 'PENDING', invoiceUrl: 'https://pay' });
+    mpState.createPreference.mockResolvedValue({
+      id: 'pref_1',
+      init_point: 'https://mp/checkout',
+      sandbox_init_point: 'https://sandbox.mp/checkout',
+    });
 
     const response = await request(app)
       .post('/api/orders')
@@ -2135,15 +2568,20 @@ describe('backend API', () => {
     expect(response.body.order).toMatchObject({
       status: 'payment_pending',
       total_cents: 14990,
-      asaas_payment_id: 'pay_1',
-      payment_url: 'https://pay',
+      mp_payment_id: null,
+      // credencial TEST- usa o checkout sandbox
+      payment_url: 'https://sandbox.mp/checkout',
     });
-    expect(asaasState.createPayment).toHaveBeenCalledWith(expect.objectContaining({ valueCents: 14990 }));
+    const preference = mpState.createPreference.mock.calls[0]![0];
+    expect(preference.items).toEqual([
+      { id: 'grand-theft-auto-v', title: 'GTA V', quantity: 2, unitPriceCents: 7495 },
+    ]);
+    expect(preference.orderId).toBe(response.body.order.id);
     expect(orderRef.create).toHaveBeenCalledWith(
       expect.objectContaining({ user_id: 'firebase-user-1', status: 'pending', total_cents: 14990 }),
     );
     expect(orderRef.update).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'payment_pending', asaas_payment_id: 'pay_1' }),
+      expect.objectContaining({ status: 'payment_pending', mp_preference_id: 'pref_1' }),
     );
   });
 
@@ -2157,8 +2595,8 @@ describe('backend API', () => {
             status: 'payment_pending',
             total_cents: 14990,
             payment_method: 'pix',
-            asaas_payment_id: 'pay_1',
-            payment_url: null,
+            mp_payment_id: null,
+            payment_url: 'https://mp/checkout',
           }),
         }),
       ),
@@ -2172,58 +2610,80 @@ describe('backend API', () => {
       .send(orderBody);
 
     expect(response.status).toBe(201);
-    expect(response.body.order.asaas_payment_id).toBe('pay_1');
+    expect(response.body.order.payment_url).toBe('https://mp/checkout');
     expect(orderRef.create).not.toHaveBeenCalled();
-    expect(asaasState.createPayment).not.toHaveBeenCalled();
+    expect(mpState.createPreference).not.toHaveBeenCalled();
+  });
+
+  it('rejects a webhook with an invalid signature', async () => {
+    const response = await request(app)
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123', 'wrong-secret'))
+      .send({ type: 'payment', data: { id: '123' } });
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('invalid_webhook_signature');
+    expect(mpState.getPayment).not.toHaveBeenCalled();
+  });
+
+  it('marks the order as paid when Mercado Pago approves the payment', async () => {
+    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 149.9,
+    });
+
+    const response = await request(app)
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', action: 'payment.updated', data: { id: '123' } });
+
+    expect(response.status).toBe(200);
+    expect(response.body.orderStatus).toBe('paid');
+    expect(mpState.getPayment).toHaveBeenCalledWith('123');
+    expect(transaction.update).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'paid', mp_payment_id: '123', mp_payment_status: 'approved' }),
+    );
   });
 
   it('ignores a repeated webhook status without updating the order', async () => {
-    const orderRef = { id: 'order-1' };
-    state.collection.mockReturnValue(query([{ ref: orderRef }]));
-    const transaction = {
-      get: vi.fn(() => Promise.resolve({ get: () => 'paid' })),
-      update: vi.fn(),
-    };
-    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
-      Promise.resolve(fn(transaction)),
-    );
+    const transaction = mockOrderTransaction({ status: 'paid', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 149.9,
+    });
 
     const response = await request(app)
-      .post('/api/webhooks/asaas')
-      .set('asaas-access-token', 'test-webhook-token')
-      .send({
-        event: 'PAYMENT_CONFIRMED',
-        payment: { id: 'pay_test', status: 'CONFIRMED' },
-      });
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', data: { id: '123' } });
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
     expect(transaction.update).not.toHaveBeenCalled();
   });
 
-  it('advances the order status when the webhook brings a newer one', async () => {
-    const orderRef = { id: 'order-1' };
-    state.collection.mockReturnValue(query([{ ref: orderRef }]));
-    const transaction = {
-      get: vi.fn(() => Promise.resolve({ get: () => 'payment_pending' })),
-      update: vi.fn(),
-    };
-    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
-      Promise.resolve(fn(transaction)),
-    );
+  it('does not mark as paid when the paid amount differs from the order total', async () => {
+    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 1,
+    });
 
     const response = await request(app)
-      .post('/api/webhooks/asaas')
-      .set('asaas-access-token', 'test-webhook-token')
-      .send({
-        event: 'PAYMENT_CONFIRMED',
-        payment: { id: 'pay_test', status: 'CONFIRMED' },
-      });
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', data: { id: '123' } });
 
-    expect(response.status).toBe(204);
-    expect(transaction.update).toHaveBeenCalledWith(
-      orderRef,
-      expect.objectContaining({ status: 'paid' }),
-    );
+    expect(response.status).toBe(200);
+    expect(response.body.orderStatus).toBeNull();
+    expect(transaction.update).not.toHaveBeenCalled();
   });
 });
 
@@ -2233,6 +2693,7 @@ import cors from 'cors';
 import express from 'express';
 import { env } from './config/env.js';
 import { errorHandler } from './middleware/error-handler.js';
+import { requestLogger } from './middleware/request-logger.js';
 import { favoritesRouter } from './routes/favorites.js';
 import { healthRouter } from './routes/health.js';
 import { productsRouter } from './routes/products.js';
@@ -2244,6 +2705,8 @@ import { rawgRouter } from './routes/rawg.js';
 export const app = express();
 
 app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+app.use(requestLogger);
 app.use(
   cors({
     origin: env.corsOrigins,
@@ -2272,9 +2735,23 @@ app.use(errorHandler);
 ===== backend/src/server.ts =====
 import { app } from './app.js';
 import { env } from './config/env.js';
+import { logger } from './lib/logger.js';
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('unhandled promise rejection', { error: reason });
+});
+process.on('uncaughtException', (error) => {
+  logger.error('uncaught exception, shutting down', { error });
+  process.exit(1);
+});
 
 app.listen(env.port, () => {
-  console.log(`Caribe Gaming backend listening on port ${env.port} (${env.appMode})`);
+  logger.info('backend listening', {
+    port: env.port,
+    mode: env.appMode,
+    firebase: env.firebaseConfigured,
+    mercadoPago: Boolean(env.mercadoPagoAccessToken),
+  });
 });
 
 
@@ -2286,8 +2763,13 @@ FIREBASE_PROJECT_ID=caribe-gaming-58e09
 FIREBASE_CLIENT_EMAIL=
 FIREBASE_PRIVATE_KEY=
 [MASCARADO]
-ASAAS_API_KEY=
+MERCADOPAGO_ACCESS_TOKEN=
 [MASCARADO]
+PUBLIC_APP_URL=http://localhost:4200
+BACKEND_PUBLIC_URL=
+LOG_LEVEL=info
+LOG_DIR=logs
+LOG_TO_FILE=true
 RAWG_API_KEY=
 [MASCARADO]
 
@@ -2297,6 +2779,8 @@ node_modules/
 dist/
 .env
 !.env example
+logs/
+
 
 ===== backend/package.json =====
 {
@@ -2346,12 +2830,47 @@ npm run typecheck
 npm run dev
 ```
 
-O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Asaas ou RAWG
-configurados. Login e dados funcionam sempre que as variáveis `FIREBASE_*`
+O modo padrão é `APP_MODE=local`. Nesse modo a API inicia sem Mercado Pago ou
+RAWG configurados. Login e dados funcionam sempre que as variáveis `FIREBASE_*`
 estiverem preenchidas (projeto `caribe-gaming-58e09`). O modo `integrated`
-também exige as credenciais do Asaas e libera pagamentos.
+também exige `MERCADOPAGO_ACCESS_TOKEN` e `MERCADOPAGO_WEBHOOK_SECRET` e libera
+pagamentos.
 
 Catálogo inicial no Firestore: `npm run seed:products`.
+
+## Pagamentos (Mercado Pago — Checkout Pro)
+
+1. `POST /api/orders` calcula o total a partir de `products`, grava o pedido e
+   cria uma preferência no Mercado Pago. A resposta traz `payment_url`: o site
+   redireciona o cliente para lá. Credenciais `TEST-...` usam o checkout sandbox.
+2. O Mercado Pago devolve o cliente para
+   `PUBLIC_APP_URL/checkout?status=...&order=<id>&payment_id=<id>`.
+3. O status do pedido muda de duas formas (as duas consultam o pagamento direto
+   na API do Mercado Pago e conferem o valor pago com o total do pedido):
+   - webhook `POST /api/webhooks/mercado-pago` (assinatura `x-signature`
+     validada com `MERCADOPAGO_WEBHOOK_SECRET`). Só é chamado se
+     `BACKEND_PUBLIC_URL` for uma URL pública;
+   - `GET /api/orders/:id?payment_id=<id>`, chamado pelo site na volta (é o que
+     funciona em localhost).
+
+No painel do Mercado Pago, cadastre o webhook em *Suas integrações → Webhooks*
+com o evento **Pagamentos** e copie a assinatura secreta para
+`MERCADOPAGO_WEBHOOK_SECRET`.
+
+## Logs
+
+- Console: `hora NÍVEL mensagem {contexto}`.
+- Arquivo: `logs/backend-AAAA-MM-DD.log`, um JSON por linha (fora do git).
+- Cada requisição recebe um `x-request-id` (devolvido no header e presente em
+  todas as linhas dela) e gera uma linha `request` com método, rota, status,
+  duração e usuário.
+- Também são registrados: pedidos (criação, repetição idempotente, falhas),
+  chamadas ao Mercado Pago e à RAWG, webhooks (recebidos, assinatura inválida,
+  mudança de status, valor divergente), tokens inválidos, acesso admin negado e
+  auditoria das ações de admin (produtos, status de pedido, roles).
+- Tokens, segredos, senhas e CPF/CNPJ são mascarados (`[REDACTED]`).
+- Variáveis: `LOG_LEVEL` (`debug`, `info`, `warn`, `error`; padrão `info`),
+  `LOG_DIR` (padrão `logs`) e `LOG_TO_FILE=false` para desligar o arquivo.
 
 Endpoint de verificação:
 
@@ -2403,7 +2922,7 @@ Express + TypeScript
         ↓
 Firebase Auth + Firestore (via firebase-admin)
         ↓
-Asaas Sandbox / RAWG / Steam
+Mercado Pago (Checkout Pro) / RAWG / Steam
 ```
 
 Estado atual:
@@ -2423,13 +2942,13 @@ Não considerar o projeto pronto para produção apenas porque o build passa.
 - Implementar em etapas pequenas, independentes e com commits descritivos.
 - Não colocar segredos no Angular ou no Git.
 - A configuração web do Firebase (`environment.firebase`) pode estar no frontend.
-- `FIREBASE_PRIVATE_KEY` (service account), `ASAAS_API_KEY`,
-  `ASAAS_WEBHOOK_TOKEN`, `RAWG_API_KEY` e equivalentes ficam somente no backend.
+- `FIREBASE_PRIVATE_KEY` (service account), `MERCADOPAGO_ACCESS_TOKEN`,
+  `MERCADOPAGO_WEBHOOK_SECRET`, `RAWG_API_KEY` e equivalentes ficam somente no backend.
 - Não confiar em preço ou total enviados pelo frontend.
 - Não usar e-mail fixo para identificar administradores.
 - Não usar sincronização destrutiva de carrinho (`delete` global seguido de
   `insert`).
-- Não conectar Asaas, RAWG ou outros serviços reais antes de validar o modo
+- Não conectar Mercado Pago (produção), RAWG ou outros serviços reais antes de validar o modo
   local, autenticação, regras do Firestore e pedidos.
 - O endereço de cobrança não deve ser solicitado no checkout inicial, salvo
   quando o fluxo de pagamento exigir.
@@ -2485,7 +3004,11 @@ Arquivos principais:
   (`verifyIdToken`).
 - `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
 - `backend/src/services/order.ts`: cria e grava pedidos (`orders`) com preço
-  calculado no servidor e cobrança no Asaas.
+  calculado no servidor e preferência no Mercado Pago; concilia pagamentos.
+- `backend/src/services/mercadopago.ts`: cliente da API do Mercado Pago e
+  validação da assinatura do webhook.
+- `backend/src/lib/logger.ts` e `middleware/request-logger.ts`: logs estruturados
+  (console + `logs/backend-AAAA-MM-DD.log`), ver `backend/README.md`.
 - `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
 - `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
 
@@ -2608,8 +3131,8 @@ npm run seed:products  grava o catálogo inicial no Firestore
 FIREBASE_PROJECT_ID
 FIREBASE_CLIENT_EMAIL
 FIREBASE_PRIVATE_KEY   (da service account; "\n" escapado é aceito)
-ASAAS_API_KEY
-ASAAS_WEBHOOK_TOKEN
+MERCADOPAGO_ACCESS_TOKEN
+MERCADOPAGO_WEBHOOK_SECRET
 ```
 
 `backend/.env` nunca deve ser commitado.
@@ -2626,7 +3149,8 @@ DELETE /api/favorites/:productId
 GET    /api/products
 GET    /api/products/:slug
 POST   /api/orders
-POST   /api/webhooks/asaas
+GET    /api/orders/:id[?payment_id=]
+POST   /api/webhooks/mercado-pago
 /api/admin/*   (summary, products, orders, users)
 ```
 
@@ -2643,11 +3167,13 @@ O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta 
 
 - `productId` pode ser o id do documento em `products` ou o Steam App ID;
 - o total vem de `products.price_cents`, nunca do cliente;
-- o pedido é gravado como `pending`, depois vira `payment_pending` com o
-  `asaas_payment_id` (ou `failed` se o Asaas falhar);
+- o pedido é gravado como `pending`, depois vira `payment_pending` com a
+  preferência do Mercado Pago e o `payment_url` (ou `failed` se ela falhar);
 - o id do pedido deriva de `uid + idempotencyKey`: repetir o POST devolve o
   mesmo pedido sem nova cobrança;
-- o webhook do Asaas avança o status pelo `asaas_payment_id`.
+- o webhook do Mercado Pago (ou `GET /api/orders/:id?payment_id=`) consulta o
+  pagamento na API, acha o pedido pelo `external_reference` (= id do pedido),
+  confere o valor e avança o status; o `mp_payment_id` é gravado no pedido.
 
 `quantity` é inteiro positivo com máximo 99. Payloads inválidos retornam erro
 controlado por Zod. O backend não deve retornar sucesso falso em falhas de
@@ -2674,7 +3200,8 @@ products      slug, name, price_cents, currency, active, steam_app_id, ...
 favorites     {uid}_{productId} → user_id, product_id, created_at
 orders        user_id, order_number, status, total_cents, payment_method,
               items[{product_id, quantity, unit_price_cents, activation_keys}],
-              asaas_payment_id, payment_url, idempotency_key, ...
+              payment_provider, mp_preference_id, mp_payment_id,
+              mp_payment_status, payment_url, idempotency_key, paid_at, ...
 ```
 
 Usada pelo frontend: `carrinhos/{uid}`.

@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
@@ -5,8 +6,8 @@ process.env['APP_MODE'] = 'integrated';
 process.env['FIREBASE_PROJECT_ID'] = 'test-project';
 process.env['FIREBASE_CLIENT_EMAIL'] = 'test@test-project.iam.gserviceaccount.com';
 process.env['FIREBASE_PRIVATE_KEY'] = 'test-private-key';
-process.env['ASAAS_API_KEY'] = 'test-asaas-key';
-process.env['ASAAS_WEBHOOK_TOKEN'] = 'test-webhook-token';
+process.env['MERCADOPAGO_ACCESS_TOKEN'] = 'TEST-access-token';
+process.env['MERCADOPAGO_WEBHOOK_SECRET'] = 'test-webhook-secret';
 
 const state = vi.hoisted(() => ({
   collection: vi.fn(),
@@ -22,19 +23,20 @@ vi.mock('./config/firebase.js', () => ({
   getAdminAuth: () => ({ verifyIdToken: state.verifyIdToken }),
 }));
 
-const asaasState = vi.hoisted(() => ({
-  createCustomer: vi.fn(),
-  createPayment: vi.fn(),
+const mpState = vi.hoisted(() => ({
+  createPreference: vi.fn(),
+  getPayment: vi.fn(),
 }));
 
-vi.mock('./services/asaas.js', () => ({
-  AsaasService: class {
-    ensureAvailable() {}
-    createCustomer = asaasState.createCustomer;
-    createPayment = asaasState.createPayment;
-  },
-  asaasBillingType: () => 'PIX',
-}));
+// Só as chamadas HTTP ao Mercado Pago são simuladas; a validação de assinatura é a real.
+vi.mock('./services/mercadopago.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./services/mercadopago.js')>();
+  class MercadoPagoService extends original.MercadoPagoService {
+    override createPreference = mpState.createPreference;
+    override getPayment = mpState.getPayment;
+  }
+  return { ...original, MercadoPagoService };
+});
 
 const orderBody = {
   items: [{ productId: '271590', quantity: 2 }],
@@ -43,13 +45,25 @@ const orderBody = {
   customer: { name: 'Cliente Teste', email: 'cliente@example.com', cpfCnpj: '12345678901' },
 };
 
-function query(docs: unknown[]) {
-  const chain: Record<string, unknown> = {};
-  for (const method of ['where', 'orderBy', 'limit', 'doc']) {
-    chain[method] = vi.fn(() => chain);
-  }
-  chain['get'] = vi.fn(() => Promise.resolve({ docs, empty: docs.length === 0 }));
-  return chain;
+function signedWebhook(dataId: string, secret = 'test-webhook-secret') {
+  const ts = '1700000000';
+  const requestId = 'req-1';
+  const v1 = createHmac('sha256', secret)
+    .update(`id:${dataId};request-id:${requestId};ts:${ts};`)
+    .digest('hex');
+  return { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': requestId };
+}
+
+function mockOrderTransaction(order: Record<string, unknown>) {
+  const transaction = {
+    get: vi.fn(() => Promise.resolve({ exists: true, data: () => order })),
+    update: vi.fn(),
+  };
+  state.collection.mockReturnValue({ doc: () => ({ id: 'order-1' }) });
+  state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
+    Promise.resolve(fn(transaction)),
+  );
+  return transaction;
 }
 
 describe('backend API', () => {
@@ -69,6 +83,7 @@ describe('backend API', () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error.code).toBe('authentication_required');
+    expect(response.headers['x-request-id']).toBeTruthy();
   });
 
   it('returns 401 when the Firebase token is invalid', async () => {
@@ -91,7 +106,7 @@ describe('backend API', () => {
     expect(state.collection).not.toHaveBeenCalled();
   });
 
-  it('prices the order on the server, persists it and stores the Asaas payment', async () => {
+  it('prices the order on the server, persists it and creates a Mercado Pago preference', async () => {
     const orderRef = {
       get: vi.fn(() => Promise.resolve({ exists: false })),
       create: vi.fn(() => Promise.resolve()),
@@ -111,8 +126,11 @@ describe('backend API', () => {
             where: () => ({ limit: () => ({ get: () => Promise.resolve({ docs: [steamProduct] }) }) }),
           },
     );
-    asaasState.createCustomer.mockResolvedValue({ id: 'cus_1' });
-    asaasState.createPayment.mockResolvedValue({ id: 'pay_1', status: 'PENDING', invoiceUrl: 'https://pay' });
+    mpState.createPreference.mockResolvedValue({
+      id: 'pref_1',
+      init_point: 'https://mp/checkout',
+      sandbox_init_point: 'https://sandbox.mp/checkout',
+    });
 
     const response = await request(app)
       .post('/api/orders')
@@ -123,15 +141,20 @@ describe('backend API', () => {
     expect(response.body.order).toMatchObject({
       status: 'payment_pending',
       total_cents: 14990,
-      asaas_payment_id: 'pay_1',
-      payment_url: 'https://pay',
+      mp_payment_id: null,
+      // credencial TEST- usa o checkout sandbox
+      payment_url: 'https://sandbox.mp/checkout',
     });
-    expect(asaasState.createPayment).toHaveBeenCalledWith(expect.objectContaining({ valueCents: 14990 }));
+    const preference = mpState.createPreference.mock.calls[0]![0];
+    expect(preference.items).toEqual([
+      { id: 'grand-theft-auto-v', title: 'GTA V', quantity: 2, unitPriceCents: 7495 },
+    ]);
+    expect(preference.orderId).toBe(response.body.order.id);
     expect(orderRef.create).toHaveBeenCalledWith(
       expect.objectContaining({ user_id: 'firebase-user-1', status: 'pending', total_cents: 14990 }),
     );
     expect(orderRef.update).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'payment_pending', asaas_payment_id: 'pay_1' }),
+      expect.objectContaining({ status: 'payment_pending', mp_preference_id: 'pref_1' }),
     );
   });
 
@@ -145,8 +168,8 @@ describe('backend API', () => {
             status: 'payment_pending',
             total_cents: 14990,
             payment_method: 'pix',
-            asaas_payment_id: 'pay_1',
-            payment_url: null,
+            mp_payment_id: null,
+            payment_url: 'https://mp/checkout',
           }),
         }),
       ),
@@ -160,57 +183,79 @@ describe('backend API', () => {
       .send(orderBody);
 
     expect(response.status).toBe(201);
-    expect(response.body.order.asaas_payment_id).toBe('pay_1');
+    expect(response.body.order.payment_url).toBe('https://mp/checkout');
     expect(orderRef.create).not.toHaveBeenCalled();
-    expect(asaasState.createPayment).not.toHaveBeenCalled();
+    expect(mpState.createPreference).not.toHaveBeenCalled();
+  });
+
+  it('rejects a webhook with an invalid signature', async () => {
+    const response = await request(app)
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123', 'wrong-secret'))
+      .send({ type: 'payment', data: { id: '123' } });
+
+    expect(response.status).toBe(401);
+    expect(response.body.error.code).toBe('invalid_webhook_signature');
+    expect(mpState.getPayment).not.toHaveBeenCalled();
+  });
+
+  it('marks the order as paid when Mercado Pago approves the payment', async () => {
+    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 149.9,
+    });
+
+    const response = await request(app)
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', action: 'payment.updated', data: { id: '123' } });
+
+    expect(response.status).toBe(200);
+    expect(response.body.orderStatus).toBe('paid');
+    expect(mpState.getPayment).toHaveBeenCalledWith('123');
+    expect(transaction.update).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'paid', mp_payment_id: '123', mp_payment_status: 'approved' }),
+    );
   });
 
   it('ignores a repeated webhook status without updating the order', async () => {
-    const orderRef = { id: 'order-1' };
-    state.collection.mockReturnValue(query([{ ref: orderRef }]));
-    const transaction = {
-      get: vi.fn(() => Promise.resolve({ get: () => 'paid' })),
-      update: vi.fn(),
-    };
-    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
-      Promise.resolve(fn(transaction)),
-    );
+    const transaction = mockOrderTransaction({ status: 'paid', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 149.9,
+    });
 
     const response = await request(app)
-      .post('/api/webhooks/asaas')
-      .set('asaas-access-token', 'test-webhook-token')
-      .send({
-        event: 'PAYMENT_CONFIRMED',
-        payment: { id: 'pay_test', status: 'CONFIRMED' },
-      });
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', data: { id: '123' } });
 
-    expect(response.status).toBe(204);
+    expect(response.status).toBe(200);
     expect(transaction.update).not.toHaveBeenCalled();
   });
 
-  it('advances the order status when the webhook brings a newer one', async () => {
-    const orderRef = { id: 'order-1' };
-    state.collection.mockReturnValue(query([{ ref: orderRef }]));
-    const transaction = {
-      get: vi.fn(() => Promise.resolve({ get: () => 'payment_pending' })),
-      update: vi.fn(),
-    };
-    state.runTransaction.mockImplementation((fn: (t: typeof transaction) => unknown) =>
-      Promise.resolve(fn(transaction)),
-    );
+  it('does not mark as paid when the paid amount differs from the order total', async () => {
+    const transaction = mockOrderTransaction({ status: 'payment_pending', total_cents: 14990 });
+    mpState.getPayment.mockResolvedValue({
+      id: 123,
+      status: 'approved',
+      external_reference: 'order-1',
+      transaction_amount: 1,
+    });
 
     const response = await request(app)
-      .post('/api/webhooks/asaas')
-      .set('asaas-access-token', 'test-webhook-token')
-      .send({
-        event: 'PAYMENT_CONFIRMED',
-        payment: { id: 'pay_test', status: 'CONFIRMED' },
-      });
+      .post('/api/webhooks/mercado-pago?data.id=123&type=payment')
+      .set(signedWebhook('123'))
+      .send({ type: 'payment', data: { id: '123' } });
 
-    expect(response.status).toBe(204);
-    expect(transaction.update).toHaveBeenCalledWith(
-      orderRef,
-      expect.objectContaining({ status: 'paid' }),
-    );
+    expect(response.status).toBe(200);
+    expect(response.body.orderStatus).toBeNull();
+    expect(transaction.update).not.toHaveBeenCalled();
   });
 });

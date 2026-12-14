@@ -24,7 +24,7 @@ export interface CreatedOrder {
   status: string;
   total_cents: number;
   payment_method: string;
-  asaas_payment_id: string | null;
+  mp_payment_id: string | null;
   payment_url: string | null;
 }
 

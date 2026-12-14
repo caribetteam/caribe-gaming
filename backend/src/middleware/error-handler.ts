@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler } from 'express';
+import { logger } from '../lib/logger.js';
 
 export class HttpError extends Error {
   constructor(
@@ -11,8 +12,15 @@ export class HttpError extends Error {
   }
 }
 
-export const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
+export const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
+  const log = request.log ?? logger;
   if (error instanceof HttpError) {
+    // 4xx já aparece no log da requisição; 5xx merece o motivo detalhado.
+    if (error.statusCode >= 500) {
+      log.error('request failed', { code: error.code, message: error.message });
+    } else {
+      log.debug('request rejected', { code: error.code, message: error.message });
+    }
     response.status(error.statusCode).json({
       error: {
         code: error.code,
@@ -22,7 +30,7 @@ export const errorHandler: ErrorRequestHandler = (error, _request, response, _ne
     return;
   }
 
-  console.error('Unhandled backend error', error);
+  log.error('unhandled backend error', { error });
   response.status(500).json({
     error: {
       code: 'internal_error',

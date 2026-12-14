@@ -6,6 +6,11 @@ const optionalSecret = z.preprocess(
   z.string().min(1).optional(),
 );
 
+const optionalUrl = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  z.string().url().optional(),
+);
+
 const envSchema = z.object({
   APP_MODE: z.enum(['local', 'integrated']).default('local'),
   PORT: z.coerce.number().int().positive().default(3000),
@@ -13,9 +18,13 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: optionalSecret,
   FIREBASE_CLIENT_EMAIL: optionalSecret,
   FIREBASE_PRIVATE_KEY: optionalSecret,
-  ASAAS_API_URL: z.string().url().default('https://api-sandbox.asaas.com/v3'),
-  ASAAS_API_KEY: optionalSecret,
-  ASAAS_WEBHOOK_TOKEN: optionalSecret,
+  MERCADOPAGO_API_URL: z.string().url().default('https://api.mercadopago.com'),
+  MERCADOPAGO_ACCESS_TOKEN: optionalSecret,
+  MERCADOPAGO_WEBHOOK_SECRET: optionalSecret,
+  // URL pública desta API, usada como notification_url do webhook (opcional em localhost).
+  BACKEND_PUBLIC_URL: optionalUrl,
+  // URL pública do site, para onde o Mercado Pago devolve o cliente.
+  PUBLIC_APP_URL: z.string().url().default('http://localhost:4200'),
   RAWG_API_KEY: optionalSecret,
   RAWG_API_URL: z.string().url().default('https://api.rawg.io/api'),
 });
@@ -33,8 +42,8 @@ if (values.APP_MODE === 'integrated') {
     'FIREBASE_PROJECT_ID',
     'FIREBASE_CLIENT_EMAIL',
     'FIREBASE_PRIVATE_KEY',
-    'ASAAS_API_KEY',
-    'ASAAS_WEBHOOK_TOKEN',
+    'MERCADOPAGO_ACCESS_TOKEN',
+    'MERCADOPAGO_WEBHOOK_SECRET',
   ] as const;
 
   const missing = requiredIntegrated.filter((key) => !values[key]);
@@ -56,9 +65,11 @@ export const env = {
   firebaseClientEmail: values.FIREBASE_CLIENT_EMAIL,
   // .env files usually store the PEM key with escaped newlines.
   firebasePrivateKey: values.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-  asaasApiUrl: values.ASAAS_API_URL,
-  asaasApiKey: values.ASAAS_API_KEY,
-  asaasWebhookToken: values.ASAAS_WEBHOOK_TOKEN,
+  mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
+  mercadoPagoAccessToken: values.MERCADOPAGO_ACCESS_TOKEN,
+  mercadoPagoWebhookSecret: values.MERCADOPAGO_WEBHOOK_SECRET,
+  backendPublicUrl: values.BACKEND_PUBLIC_URL?.replace(/\/$/, ''),
+  publicAppUrl: values.PUBLIC_APP_URL.replace(/\/$/, ''),
   rawgApiKey: values.RAWG_API_KEY,
   rawgApiUrl: values.RAWG_API_URL,
 } as const;

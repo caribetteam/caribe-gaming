@@ -30,7 +30,10 @@ export async function requireAuth(request: Request, _response: Response, next: N
     let decoded;
     try {
       decoded = await auth.verifyIdToken(token);
-    } catch {
+    } catch (error) {
+      request.log.warn('invalid auth token', {
+        reason: (error as { code?: string }).code ?? 'unknown',
+      });
       next(new HttpError(401, 'Token de autenticação inválido.', 'invalid_token'));
       return;
     }

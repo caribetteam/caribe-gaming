@@ -119,6 +119,12 @@ adminRouter.post('/admin/products', async (request, response, next) => {
         ? error
         : new HttpError(400, 'Não foi possível criar o produto.', 'admin_product_create_failed');
     }
+    request.log.info('admin audit: product created', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+      slug: input.slug,
+      priceCents: input.price_cents,
+    });
     response.status(201).json({ product: { id, ...data } });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -152,6 +158,11 @@ adminRouter.patch('/admin/products/:id', async (request, response, next) => {
     if (!product) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
+    request.log.info('admin audit: product updated', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+      fields: Object.keys(input),
+    });
     response.json({ product });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -180,6 +191,10 @@ adminRouter.delete('/admin/products/:id', async (request, response, next) => {
     if (!found) {
       throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
     }
+    request.log.info('admin audit: product deactivated', {
+      adminId: getAuthenticatedUserId(request),
+      productId: id,
+    });
     response.json({ product: { id, active: false } });
   } catch (error) {
     next(error instanceof z.ZodError
@@ -200,7 +215,7 @@ adminRouter.get('/admin/orders', async (_request, response, next) => {
         status: order['status'],
         total_cents: order['total_cents'],
         payment_method: order['payment_method'],
-        asaas_payment_id: order['asaas_payment_id'] ?? null,
+        mp_payment_id: order['mp_payment_id'] ?? null,
         created_at: order['created_at'],
         updated_at: order['updated_at'],
       }));
@@ -231,14 +246,21 @@ adminRouter.patch('/admin/orders/:id/status', async (request, response, next) =>
         }
         const changes = { status, updated_at: nowIso() };
         transaction.update(ref, changes);
-        return { ...withId<Record<string, unknown>>(snapshot), ...changes };
+        return { ...withId<Record<string, unknown>>(snapshot), ...changes, previous_status: currentStatus };
       });
     } catch (error) {
       throw error instanceof HttpError
         ? error
         : new HttpError(502, 'Não foi possível atualizar o pedido.', 'admin_order_update_failed');
     }
-    response.json({ order });
+    const { previous_status: from, ...publicOrder } = order;
+    request.log.info('admin audit: order status changed', {
+      adminId: getAuthenticatedUserId(request),
+      orderId: id,
+      from,
+      to: status,
+    });
+    response.json({ order: publicOrder });
   } catch (error) {
     next(error instanceof z.ZodError
       ? new HttpError(400, 'Status ou pedido inválido.', 'invalid_order_status')
@@ -298,6 +320,11 @@ adminRouter.patch('/admin/users/:id/role', async (request, response, next) => {
     } catch {
       throw new HttpError(400, 'Não foi possível atualizar o perfil.', 'admin_user_role_update_failed');
     }
+    request.log.info('admin audit: user role changed', {
+      adminId: getAuthenticatedUserId(request),
+      targetUserId: id,
+      role,
+    });
     response.json({
       user: { id, display_name: authUser.displayName ?? null, role, updated_at },
     });

@@ -14,6 +14,7 @@ export async function requireAdmin(request: Request, _response: Response, next: 
       throw new HttpError(502, 'Não foi possível verificar a autorização.', 'admin_check_failed');
     }
     if (role !== 'admin') {
+      request.log.warn('admin access denied', { userId, path: request.originalUrl.split('?')[0] });
       throw new HttpError(403, 'Acesso administrativo obrigatório.', 'admin_required');
     }
 

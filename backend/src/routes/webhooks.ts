@@ -1,113 +1,57 @@
 import { Router } from 'express';
-import { z } from 'zod';
 import { env } from '../config/env.js';
-import { getDb } from '../config/firebase.js';
-import { nowIso } from '../config/firestore-utils.js';
 import { HttpError } from '../middleware/error-handler.js';
-
-const webhookSchema = z.object({
-  event: z.string().min(1),
-  payment: z.object({
-    id: z.string().min(1),
-    status: z.string().min(1),
-  }),
-});
-
-const statusRank: Record<string, number> = {
-  pending: 10,
-  payment_pending: 20,
-  failed: 30,
-  cancelled: 30,
-  paid: 40,
-  completed: 50,
-};
-
-function mapPaymentStatus(status: string): 'payment_pending' | 'paid' | 'failed' | null {
-  switch (status) {
-    case 'PENDING':
-    case 'AWAITING_RISK_ANALYSIS':
-      return 'payment_pending';
-    case 'RECEIVED':
-    case 'CONFIRMED':
-      return 'paid';
-    case 'OVERDUE':
-    case 'REFUNDED':
-    case 'CHARGEBACK':
-    case 'DELETED':
-      return 'failed';
-    default:
-      return null;
-  }
-}
+import { MercadoPagoService } from '../services/mercadopago.js';
+import { reconcilePayment } from '../services/order.js';
 
 export const webhooksRouter = Router();
 
-webhooksRouter.post('/webhooks/asaas', async (request, response, next) => {
+/**
+ * Notificações do Mercado Pago (Webhooks). Formato:
+ *   POST /api/webhooks/mercado-pago?data.id=<paymentId>&type=payment
+ *   headers: x-signature: ts=...,v1=...   x-request-id: ...
+ * Respostas 2xx encerram as tentativas do Mercado Pago; 5xx fazem ele tentar de novo.
+ */
+webhooksRouter.post('/webhooks/mercado-pago', async (request, response, next) => {
+  const log = request.log.child({ module: 'webhook', provider: 'mercadopago' });
   try {
-    if (env.appMode !== 'integrated' || !env.asaasWebhookToken) {
+    if (env.appMode !== 'integrated' || !env.mercadoPagoWebhookSecret) {
       throw new HttpError(
         503,
-        'Webhook Asaas não está configurado neste ambiente.',
+        'Webhook do Mercado Pago não está configurado neste ambiente.',
         'webhook_unavailable',
       );
     }
 
-    if (request.header('asaas-access-token') !== env.asaasWebhookToken) {
-      throw new HttpError(401, 'Token de webhook inválido.', 'invalid_webhook_token');
+    const body = (request.body ?? {}) as { type?: unknown; action?: unknown; data?: { id?: unknown } };
+    const dataId = String(request.query['data.id'] ?? body.data?.id ?? '');
+    const type = String(request.query['type'] ?? body.type ?? request.query['topic'] ?? '');
+
+    if (!dataId) {
+      log.warn('webhook without data.id', { type });
+      throw new HttpError(400, 'Notificação inválida.', 'invalid_webhook_payload');
     }
 
-    const payload = webhookSchema.parse(request.body);
-    const nextStatus = mapPaymentStatus(payload.payment.status);
-    if (!nextStatus) {
-      response.status(204).send();
+    const mercadoPago = new MercadoPagoService();
+    const valid = mercadoPago.isValidWebhookSignature({
+      dataId,
+      requestId: request.header('x-request-id'),
+      signature: request.header('x-signature'),
+    });
+    if (!valid) {
+      log.warn('webhook signature rejected', { dataId, type });
+      throw new HttpError(401, 'Assinatura de webhook inválida.', 'invalid_webhook_signature');
+    }
+
+    log.info('webhook received', { dataId, type, action: body.action });
+    if (type !== 'payment') {
+      response.status(200).json({ received: true, ignored: true });
       return;
     }
 
-    const db = getDb();
-    let orderRef;
-    try {
-      const snapshot = await db
-        .collection('orders')
-        .where('asaas_payment_id', '==', payload.payment.id)
-        .limit(1)
-        .get();
-      orderRef = snapshot.docs[0]?.ref;
-    } catch {
-      throw new HttpError(
-        502,
-        'Não foi possível localizar o pedido.',
-        'webhook_order_lookup_failed',
-      );
-    }
-    if (!orderRef) {
-      response.status(204).send();
-      return;
-    }
-
-    try {
-      // Transação: só avança o status se ninguém alterou o pedido no meio do caminho.
-      await db.runTransaction(async (transaction) => {
-        const current = await transaction.get(orderRef);
-        const currentStatus = current.get('status') as string | undefined;
-        if ((statusRank[nextStatus] ?? 0) <= (statusRank[currentStatus ?? ''] ?? 0)) {
-          return;
-        }
-        transaction.update(orderRef, { status: nextStatus, updated_at: nowIso() });
-      });
-    } catch {
-      throw new HttpError(
-        502,
-        'Não foi possível atualizar o pedido.',
-        'webhook_order_update_failed',
-      );
-    }
-
-    response.status(204).send();
+    const result = await reconcilePayment(dataId, log);
+    response.status(200).json({ received: true, orderStatus: result?.status ?? null });
   } catch (error) {
-    next(
-      error instanceof z.ZodError
-        ? new HttpError(400, 'Payload de webhook inválido.', 'invalid_webhook_payload')
-        : error,
-    );
+    next(error);
   }
 });

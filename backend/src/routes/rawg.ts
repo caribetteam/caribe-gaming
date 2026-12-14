@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
+
+const log = logger.child({ module: 'rawg' });
 
 const gameIdSchema = z.union([
   z.coerce.number().int().positive(),
@@ -17,12 +20,16 @@ async function proxyRawg(path: string, response: Parameters<NonNullable<Paramete
 
   const url = new URL(`${env.rawgApiUrl.replace(/\/$/, '')}${path}`);
   url.searchParams.set('key', env.rawgApiKey);
+  const started = Date.now();
   const upstream = await fetch(url);
+  const context = { path, status: upstream.status, durationMs: Date.now() - started };
 
   if (!upstream.ok) {
+    log.error('rawg request failed', context);
     throw new HttpError(502, 'Não foi possível carregar os dados externos do jogo.', 'rawg_request_failed');
   }
 
+  log.debug('rawg request', context);
   response.json(await upstream.json());
 }
 

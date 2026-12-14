@@ -20,7 +20,7 @@ Express + TypeScript
         ↓
 Firebase Auth + Firestore (via firebase-admin)
         ↓
-Asaas Sandbox / RAWG / Steam
+Mercado Pago (Checkout Pro) / RAWG / Steam
 ```
 
 Estado atual:
@@ -40,13 +40,13 @@ Não considerar o projeto pronto para produção apenas porque o build passa.
 - Implementar em etapas pequenas, independentes e com commits descritivos.
 - Não colocar segredos no Angular ou no Git.
 - A configuração web do Firebase (`environment.firebase`) pode estar no frontend.
-- `FIREBASE_PRIVATE_KEY` (service account), `ASAAS_API_KEY`,
-  `ASAAS_WEBHOOK_TOKEN`, `RAWG_API_KEY` e equivalentes ficam somente no backend.
+- `FIREBASE_PRIVATE_KEY` (service account), `MERCADOPAGO_ACCESS_TOKEN`,
+  `MERCADOPAGO_WEBHOOK_SECRET`, `RAWG_API_KEY` e equivalentes ficam somente no backend.
 - Não confiar em preço ou total enviados pelo frontend.
 - Não usar e-mail fixo para identificar administradores.
 - Não usar sincronização destrutiva de carrinho (`delete` global seguido de
   `insert`).
-- Não conectar Asaas, RAWG ou outros serviços reais antes de validar o modo
+- Não conectar Mercado Pago (produção), RAWG ou outros serviços reais antes de validar o modo
   local, autenticação, regras do Firestore e pedidos.
 - O endereço de cobrança não deve ser solicitado no checkout inicial, salvo
   quando o fluxo de pagamento exigir.
@@ -102,7 +102,11 @@ Arquivos principais:
   (`verifyIdToken`).
 - `backend/src/middleware/admin.ts`: exige `profiles/{uid}.role === 'admin'`.
 - `backend/src/services/order.ts`: cria e grava pedidos (`orders`) com preço
-  calculado no servidor e cobrança no Asaas.
+  calculado no servidor e preferência no Mercado Pago; concilia pagamentos.
+- `backend/src/services/mercadopago.ts`: cliente da API do Mercado Pago e
+  validação da assinatura do webhook.
+- `backend/src/lib/logger.ts` e `middleware/request-logger.ts`: logs estruturados
+  (console + `logs/backend-AAAA-MM-DD.log`), ver `backend/README.md`.
 - `backend/src/routes/favorites.ts`: API de favoritos (coleção `favorites`).
 - `backend/scripts/seed-products.ts`: popula `products` com o catálogo inicial.
 
@@ -225,8 +229,8 @@ npm run seed:products  grava o catálogo inicial no Firestore
 FIREBASE_PROJECT_ID
 FIREBASE_CLIENT_EMAIL
 FIREBASE_PRIVATE_KEY   (da service account; "\n" escapado é aceito)
-ASAAS_API_KEY
-ASAAS_WEBHOOK_TOKEN
+MERCADOPAGO_ACCESS_TOKEN
+MERCADOPAGO_WEBHOOK_SECRET
 ```
 
 `backend/.env` nunca deve ser commitado.
@@ -243,7 +247,8 @@ DELETE /api/favorites/:productId
 GET    /api/products
 GET    /api/products/:slug
 POST   /api/orders
-POST   /api/webhooks/asaas
+GET    /api/orders/:id[?payment_id=]
+POST   /api/webhooks/mercado-pago
 /api/admin/*   (summary, products, orders, users)
 ```
 
@@ -260,11 +265,13 @@ O middleware valida com `getAuth().verifyIdToken(token)`. Sem token, a resposta 
 
 - `productId` pode ser o id do documento em `products` ou o Steam App ID;
 - o total vem de `products.price_cents`, nunca do cliente;
-- o pedido é gravado como `pending`, depois vira `payment_pending` com o
-  `asaas_payment_id` (ou `failed` se o Asaas falhar);
+- o pedido é gravado como `pending`, depois vira `payment_pending` com a
+  preferência do Mercado Pago e o `payment_url` (ou `failed` se ela falhar);
 - o id do pedido deriva de `uid + idempotencyKey`: repetir o POST devolve o
   mesmo pedido sem nova cobrança;
-- o webhook do Asaas avança o status pelo `asaas_payment_id`.
+- o webhook do Mercado Pago (ou `GET /api/orders/:id?payment_id=`) consulta o
+  pagamento na API, acha o pedido pelo `external_reference` (= id do pedido),
+  confere o valor e avança o status; o `mp_payment_id` é gravado no pedido.
 
 `quantity` é inteiro positivo com máximo 99. Payloads inválidos retornam erro
 controlado por Zod. O backend não deve retornar sucesso falso em falhas de
@@ -291,7 +298,8 @@ products      slug, name, price_cents, currency, active, steam_app_id, ...
 favorites     {uid}_{productId} → user_id, product_id, created_at
 orders        user_id, order_number, status, total_cents, payment_method,
               items[{product_id, quantity, unit_price_cents, activation_keys}],
-              asaas_payment_id, payment_url, idempotency_key, ...
+              payment_provider, mp_preference_id, mp_payment_id,
+              mp_payment_status, payment_url, idempotency_key, paid_at, ...
 ```
 
 Usada pelo frontend: `carrinhos/{uid}`.

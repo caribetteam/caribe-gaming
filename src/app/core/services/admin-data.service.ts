@@ -29,7 +29,7 @@ export interface AdminOrder {
   status: string;
   total_cents: number;
   payment_method: string;
-  asaas_payment_id: string | null;
+  mp_payment_id: string | null;
   created_at: string;
   updated_at: string;
 }
