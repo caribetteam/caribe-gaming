@@ -22,6 +22,8 @@ export class Registro {
   registroForm: FormGroup;
   mensagemErro: string = '';
   carregando: boolean = false;
+  mostrarSenha = false;
+  mostrarConfirmacao = false;
 
   constructor(
     private fb: FormBuilder,

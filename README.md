@@ -34,6 +34,14 @@ partir da Steam (com as regras do painel), confirma o pagamento e só então lib
 
 Precisa de Node 24.15+ (o Angular CLI recusa versões anteriores).
 
+Tudo de uma vez (backend na 3000 + site na 4200):
+
+```bash
+npm run dev
+```
+
+Ou separado, em dois terminais:
+
 ```bash
 # 1. backend (porta 3000) — veja backend/README.md para o .env
 cd backend

@@ -226,3 +226,38 @@ button:disabled {
   text-decoration: underline;
   color: #5fd8ea;
 }
+
+/* ---------- olhinho para ver a senha ---------- */
+.campo-senha {
+  position: relative;
+}
+
+.campo-senha input {
+  padding-right: 2.75rem;
+}
+
+.btn-olho {
+  position: absolute;
+  top: 50%;
+  right: 0.5rem;
+  transform: translateY(-50%);
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #9db3c4;
+  cursor: pointer;
+}
+
+.btn-olho:hover {
+  color: #5fd8ea;
+}
+
+.btn-olho:focus-visible {
+  outline: 2px solid #5fd8ea;
+  outline-offset: 1px;
+}

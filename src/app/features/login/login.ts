@@ -19,6 +19,7 @@ export class Login {
   mensagemSucesso: string = '';
   carregando: boolean = false;
   modoRecuperacao: boolean = false;
+  mostrarSenha = false;
 
   constructor(
     private fb: FormBuilder,
