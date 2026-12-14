@@ -50,6 +50,13 @@ No SSR de produção (`npm run serve:ssr:caribe-gaming`) o próprio `src/server.
 encaminhamento para `BACKEND_URL` (padrão `http://127.0.0.1:3000`). Na Vercel, `vercel.json`
 publica o site e o backend como dois serviços e manda `/api/*` para o backend.
 
+Vitrine: os preços vêm de `/api/steam` (backend, com as regras do painel). Se o backend falhar,
+o site usa o plano B `/steam` e `/webapi`, rewrites que vão direto para a Steam (em `vercel.json`,
+`proxy.conf.json` e `src/server.ts`), para a home nunca ficar vazia. O valor cobrado é sempre
+recalculado pelo backend ao criar o pedido.
+
+Na Vercel, cadastre as variáveis do `backend/.env` no projeto (Settings → Environment Variables).
+
 ## Pagamentos
 
 O backend decide o modo com `PAYMENTS_MODE`:

@@ -1,13 +1,23 @@
 import { Injectable, inject, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import {
   Observable, EMPTY, forkJoin, of, timer, map, catchError, shareReplay, switchMap, scan,
 } from 'rxjs';
 import { DetalhesJogo, JogoCard, Dlc, CATALOGO } from '../models/jogo';
 
-// A Steam é consultada pelo backend (proxy com cache em /api/steam), nunca direto pelo navegador.
+// A Steam é consultada pelo backend (proxy com cache em /api/steam), que aplica as regras do
+// admin (jogo fora de venda, preço próprio). Se o backend falhar, cai no plano B: os rewrites
+// /steam e /webapi (vercel.json, proxy.conf.json e src/server.ts) vão direto para a Steam, para
+// a vitrine nunca ficar vazia. O preço cobrado é sempre recalculado no backend ao criar o pedido.
 const STEAM = '/api/steam';
+const RESERVA: Record<'appdetails' | 'appreviews' | 'browse', string> = {
+  appdetails: '/steam/api/appdetails',
+  appreviews: '/steam/appreviews',
+  browse: '/webapi/IStoreBrowseService/GetItems/v1/',
+};
+/** Depois de uma falha do backend, vai direto ao plano B por este tempo (evita esperar duas vezes). */
+const PAUSA_BACKEND_MS = 60 * 1000;
 const INTERVALO_ATUALIZACAO = 5 * 60 * 1000; // 5 minutos
 const TAMANHO_LOTE = 40;
 const STEAM_ASSETS = 'https://shared.fastly.steamstatic.com/store_item_assets/';
@@ -53,6 +63,29 @@ export class JogosApiService {
   private dlcCache = new Map<number, Observable<Dlc[]>>();
   private capaCache = new Map<number, Observable<string | null>>();
   private horizontalCache = new Map<number, Observable<string | null>>();
+  private backendFalhouEm = 0;
+
+  /** GET na Steam: primeiro pelo backend; se ele falhar, pelo rewrite direto (plano B). */
+  private steamGet<T = any>(
+    tipo: 'appdetails' | 'appreviews' | 'browse',
+    params: Record<string, string | number>,
+    appid?: number,
+  ): Observable<T> {
+    const sufixo = tipo === 'appreviews' ? `/${appid}` : '';
+    const httpParams = new HttpParams({ fromObject: params });
+    const reserva$ = this.http.get<T>(`${RESERVA[tipo]}${sufixo}`, { params: httpParams });
+
+    if (Date.now() - this.backendFalhouEm < PAUSA_BACKEND_MS) return reserva$;
+
+    return this.http.get<T>(`${STEAM}/${tipo}${sufixo}`, { params: httpParams }).pipe(
+      catchError((erro) => {
+        // 4xx = consulta inválida: o plano B daria o mesmo resultado
+        if (erro?.status >= 400 && erro?.status < 500 && erro?.status !== 404 && erro?.status !== 429) throw erro;
+        this.backendFalhouEm = Date.now();
+        return reserva$;
+      }),
+    );
+  }
   
 
   // Consulta os preços agora e repete a cada 5 min. Se uma consulta falhar, mantém os últimos preços.
@@ -68,10 +101,7 @@ export class JogosApiService {
   // Preços de vários jogos, em lotes. Devolve null se todos os lotes falharem.
   private buscarPrecos(ids: number[]): Observable<any | null> {
     const requisicoes = dividir(ids, TAMANHO_LOTE).map((lote) =>
-      this.http
-        .get<any>(`${STEAM}/appdetails`, {
-          params: { appids: lote.join(','), cc: 'br', filters: 'price_overview' },
-        })
+      this.steamGet('appdetails', { appids: lote.join(','), cc: 'br', filters: 'price_overview' })
         .pipe(catchError(() => of(null)))
     );
 
@@ -122,8 +152,7 @@ export class JogosApiService {
         data_request: { include_assets: true },
       });
 
-      const vertical$ = this.http
-        .get<any>(`${STEAM}/browse`, { params: { input_json: input } })
+      const vertical$ = this.steamGet('browse', { input_json: input })
         .pipe(
           map((r) => {
             const a = r?.response?.store_items?.[0]?.assets;
@@ -134,10 +163,7 @@ export class JogosApiService {
           catchError(() => of(null))
         );
 
-      const horizontal$ = this.http
-        .get<any>(`${STEAM}/appdetails`, {
-          params: { appids: appid, cc: 'br', filters: 'basic' },
-        })
+      const horizontal$ = this.steamGet('appdetails', { appids: appid, cc: 'br', filters: 'basic' })
         .pipe(
           map((r) => (r?.[appid]?.data?.header_image as string | undefined) ?? null),
           catchError(() => of(null))
@@ -159,10 +185,7 @@ export class JogosApiService {
 
     let cached = this.horizontalCache.get(appid);
     if (!cached) {
-      cached = this.http
-        .get<any>(`${STEAM}/appdetails`, {
-          params: { appids: appid, cc: 'br', filters: 'basic' },
-        })
+      cached = this.steamGet('appdetails', { appids: appid, cc: 'br', filters: 'basic' })
         .pipe(
           map((r) => (r?.[appid]?.data?.header_image as string | undefined) ?? null),
           catchError(() => of(null)),
@@ -214,10 +237,7 @@ export class JogosApiService {
         top.length
           ? forkJoin(
               top.map((x) =>
-                this.http
-                  .get<any>(`${STEAM}/appdetails`, {
-                    params: { appids: x.id, cc: 'br', l: 'portuguese', filters: 'basic,price_overview' },
-                  })
+                this.steamGet('appdetails', { appids: x.id, cc: 'br', l: 'portuguese', filters: 'basic,price_overview' })
                   .pipe(
                     map((r) => this.paraDlc(x.id, r?.[x.id]?.data)),
                     catchError(() => of(null))
@@ -245,13 +265,8 @@ export class JogosApiService {
     const meta = CATALOGO.find((g) => g.appid === appid);
 
     return forkJoin({
-      detalhes: this.http.get<any>(`${STEAM}/appdetails`, {
-        params: { appids: appid, cc: 'br', l: 'portuguese' },
-      }),
-      reviews: this.http
-        .get<any>(`${STEAM}/appreviews/${appid}`, {
-          params: { json: 1, language: 'all', purchase_type: 'all', num_per_page: 0 },
-        })
+      detalhes: this.steamGet('appdetails', { appids: appid, cc: 'br', l: 'portuguese' }),
+      reviews: this.steamGet('appreviews', { json: 1, language: 'all', purchase_type: 'all', num_per_page: 0 }, appid)
         .pipe(catchError(() => of(null))),
     }).pipe(
       map(({ detalhes, reviews }) => {

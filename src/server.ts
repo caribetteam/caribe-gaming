@@ -48,6 +48,26 @@ app.use('/api', async (req, res) => {
   }
 });
 
+// Plano B da vitrine (mesmos rewrites do vercel.json): só GET, direto na Steam.
+const STEAM_RESERVA: Record<string, string> = {
+  '/steam': 'https://store.steampowered.com',
+  '/webapi': 'https://api.steampowered.com',
+};
+for (const [prefixo, destino] of Object.entries(STEAM_RESERVA)) {
+  app.get(`${prefixo}/{*caminho}`, async (req, res) => {
+    try {
+      const upstream = await fetch(`${destino}${req.originalUrl.slice(prefixo.length)}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      res.status(upstream.status);
+      res.setHeader('content-type', upstream.headers.get('content-type') ?? 'application/json');
+      res.send(Buffer.from(await upstream.arrayBuffer()));
+    } catch {
+      res.status(502).json({ error: { code: 'steam_unavailable', message: 'Steam indisponível.' } });
+    }
+  });
+}
+
 app.use(
   express.static(browserDistFolder, {
     maxAge: '1y',

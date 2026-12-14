@@ -19,7 +19,9 @@ export const app = express();
 
 app.disable('x-powered-by');
 // Atrás do proxy do site (SSR) / do proxy de desenvolvimento: confia só em proxies locais.
-app.set('trust proxy', 'loopback');
+// Na Vercel o IP real do visitante vem no x-forwarded-for (a Vercel sobrescreve esse header).
+// Sem isso, o rate limit trataria todos os visitantes como um só IP.
+app.set('trust proxy', process.env['VERCEL'] ? true : 'loopback');
 app.use(requestLogger);
 // API JSON: sem HTML, então a CSP mais restrita possível.
 app.use(
@@ -57,3 +59,6 @@ app.use('/api', (_request, response) => {
   });
 });
 app.use(errorHandler);
+
+// A Vercel usa src/app.ts como função: precisa do app como export default.
+export default app;

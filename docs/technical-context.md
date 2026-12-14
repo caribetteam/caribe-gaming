@@ -24,7 +24,8 @@ Firestore: carrinhos/{uid}, profiles/{uid} ├─► Mercado Pago (Checkout Pro 
 O site chama sempre o caminho relativo `/api`: em desenvolvimento o
 `proxy.conf.json` manda para `127.0.0.1:3000`; no SSR, `src/server.ts` encaminha
 para `BACKEND_URL`; na Vercel, `vercel.json` publica site e backend como dois
-serviços.
+serviços. Se `/api/steam` falhar, o site usa os rewrites `/steam` e `/webapi`
+(direto na Steam) como plano B, para a vitrine não ficar vazia.
 
 Não considerar o projeto pronto para produção apenas porque o build passa.
 

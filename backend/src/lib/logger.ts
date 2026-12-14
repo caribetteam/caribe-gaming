@@ -16,7 +16,8 @@ const levelWeight: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, e
 const isTest = Boolean(process.env['VITEST']);
 const minLevel: LogLevel = parseLevel(process.env['LOG_LEVEL']) ?? (isTest ? 'error' : 'info');
 const logDir = process.env['LOG_DIR'] || 'logs';
-const fileEnabled = !isTest && process.env['LOG_TO_FILE'] !== 'false';
+// Na Vercel o disco é somente leitura: lá os logs vão só para o console (painel da Vercel).
+const fileEnabled = !isTest && !process.env['VERCEL'] && process.env['LOG_TO_FILE'] !== 'false';
 
 const SENSITIVE_KEY =
   /(authorization|token|secret|password|senha|private_?key|api_?key|cpf|cnpj|identification|signature|cookie)/i;
