@@ -248,6 +248,19 @@
                   <span>Compensação em até 2 dias</span>
                 </div>
               </button>
+
+              <button
+                type="button"
+                class="metodo-card"
+                [class.selecionado]="metodoPagamento() === 'mercadopago'"
+                (click)="selecionarPagamento('mercadopago')"
+              >
+                <span class="metodo-icon">🤝</span>
+                <div class="metodo-info">
+                  <strong>Mercado Pago</strong>
+                  <span>Pague no site do Mercado Pago (PIX, cartão ou boleto)</span>
+                </div>
+              </button>
             </div>
 
             @if (metodoPagamento() === 'cartao') {

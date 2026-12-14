@@ -1,7 +1,7 @@
 import { Component, inject, signal, computed, OnInit, OnDestroy } from '@angular/core';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { PLATFORM_ID } from '@angular/core';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   AbstractControl,
   FormBuilder,
@@ -13,12 +13,13 @@ import {
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { AuthFacade } from '../../../core/facades/auth.facade';
 import { EmailjsService, PedidoEmail } from '../../../core/services/emailjs.service';
+import { MercadoPagoService } from '../../../core/services/mercado-pago.service';
 import {
   gerarNumeroPedido,
   gerarChaveDemonstracao,
 } from '../../../core/utils/genereate.core';
 
-type Metodo = 'pix' | 'cartao' | 'boleto';
+type Metodo = 'pix' | 'cartao' | 'boleto' | 'mercadopago';
 type Etapa = 'dados' | 'pix' | 'boleto';
 
 interface BoletoGerado {
@@ -143,6 +144,8 @@ export class Checkout implements OnInit, OnDestroy {
   carrinhoFacade = inject(CarrinhoFacade);
   authFacade = inject(AuthFacade);
   private emailjsService = inject(EmailjsService);
+  private mercadoPagoService = inject(MercadoPagoService);
+  private activatedRoute = inject(ActivatedRoute);
   private platformId = inject(PLATFORM_ID);
   private fb = inject(FormBuilder);
 
@@ -155,7 +158,9 @@ export class Checkout implements OnInit, OnDestroy {
   erroPagamento = signal<string | null>(null);
 
   // O endereço só é pedido por cartão (antifraude) e boleto (dados do pagador). PIX não precisa.
-  precisaEndereco = computed(() => this.metodoPagamento() !== 'pix');
+  precisaEndereco = computed(
+    () => this.metodoPagamento() === 'cartao' || this.metodoPagamento() === 'boleto',
+  );
 
   // pedido
   pedidoAtual = signal<PedidoEmail | null>(null);
@@ -195,6 +200,8 @@ export class Checkout implements OnInit, OnDestroy {
   erroEmail = signal<string | null>(null);
 
   private readonly CHAVE_PEDIDO = 'caribe-pedido-pendente';
+  // Liga este navegador à preferência criada no Mercado Pago (conferida na volta)
+  private readonly CHAVE_REF_MP = 'caribe-ref';
   private timers: ReturnType<typeof setTimeout>[] = [];
   private intervalo?: ReturnType<typeof setInterval>;
 
@@ -227,6 +234,8 @@ export class Checkout implements OnInit, OnDestroy {
     this.cartao.disable();
     this.endereco.disable();
 
+    this.tratarRetornoMercadoPago();
+
     const usuario = this.authFacade.usuarioAtual();
     if (usuario) {
       if (usuario.displayName) {
@@ -249,7 +258,12 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   nomeMetodo(metodo: Metodo): string {
-    return { pix: 'PIX', cartao: 'Cartão de crédito', boleto: 'Boleto bancário' }[metodo];
+    return {
+      pix: 'PIX',
+      cartao: 'Cartão de crédito',
+      boleto: 'Boleto bancário',
+      mercadopago: 'Mercado Pago',
+    }[metodo];
   }
 
   get rotuloBotao(): string {
@@ -259,6 +273,8 @@ export class Checkout implements OnInit, OnDestroy {
         return 'Gerar QR Code PIX';
       case 'boleto':
         return 'Gerar boleto';
+      case 'mercadopago':
+        return 'Pagar com Mercado Pago';
       default:
         return `Pagar ${this.moeda(this.carrinhoFacade.total())}`;
     }
@@ -280,8 +296,8 @@ export class Checkout implements OnInit, OnDestroy {
       this.cartao.disable();
     }
 
-    // endereço: cartão e boleto pedem; PIX não
-    if (metodo === 'pix') {
+    // endereço: cartão e boleto pedem; PIX e Mercado Pago (que coleta no site dele) não
+    if (metodo === 'pix' || metodo === 'mercadopago') {
       this.endereco.disable();
     } else {
       this.endereco.enable();
@@ -340,6 +356,9 @@ export class Checkout implements OnInit, OnDestroy {
       case 'boleto':
         this.processandoPagamento.set(true);
         this.agendar(() => this.iniciarBoleto(), 900);
+        break;
+      case 'mercadopago':
+        this.pagarComMercadoPago();
         break;
       default:
         this.pagarComCartao();
@@ -471,6 +490,69 @@ export class Checkout implements OnInit, OnDestroy {
       }
       this.concluirCompra();
     }, 2500);
+  }
+
+  // ---------- Mercado Pago (pagamento real, via src/server.ts) ----------
+
+  private pagarComMercadoPago(): void {
+    const email = this.formulario.get('email')?.value as string;
+    this.processandoPagamento.set(true);
+
+    this.mercadoPagoService.criarPreferencia(this.carrinhoFacade.itens(), email).subscribe({
+      next: (preferencia) => {
+        if (isPlatformBrowser(this.platformId)) {
+          sessionStorage.setItem(this.CHAVE_REF_MP, preferencia.externalReference);
+          window.location.assign(preferencia.initPoint);
+        }
+      },
+      error: (error) => {
+        this.processandoPagamento.set(false);
+        this.erroPagamento.set(
+          error?.error?.error || 'Não foi possível iniciar o pagamento. Tente novamente.',
+        );
+      },
+    });
+  }
+
+  // Volta do Mercado Pago (/checkout?payment_id=...): confere o pagamento no servidor
+  private tratarRetornoMercadoPago(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    const paymentId = this.activatedRoute.snapshot.queryParamMap.get('payment_id');
+    if (!paymentId) return;
+
+    const minhaRef = sessionStorage.getItem(this.CHAVE_REF_MP);
+    const salvo = sessionStorage.getItem(this.CHAVE_PEDIDO);
+    if (!minhaRef || !salvo) {
+      this.erroPagamento.set('Não encontramos o pedido deste pagamento neste navegador.');
+      return;
+    }
+
+    this.metodoPagamento.set('mercadopago');
+    this.pedidoAtual.set((JSON.parse(salvo) as { pedido: PedidoEmail }).pedido);
+    this.processandoPagamento.set(true);
+
+    this.mercadoPagoService.consultarPagamento(paymentId).subscribe({
+      next: (pagamento) => {
+        this.processandoPagamento.set(false);
+        if (pagamento.externalReference !== minhaRef) {
+          this.erroPagamento.set('Este pagamento não pertence ao seu pedido.');
+        } else if (pagamento.status === 'approved') {
+          sessionStorage.removeItem(this.CHAVE_REF_MP);
+          this.concluirCompra();
+        } else if (pagamento.status === 'pending' || pagamento.status === 'in_process') {
+          this.erroPagamento.set(
+            'Pagamento pendente (Pix/boleto). Ele será confirmado assim que for compensado.',
+          );
+        } else {
+          this.erroPagamento.set(`Pagamento não aprovado: ${pagamento.status}.`);
+        }
+      },
+      error: () => {
+        this.processandoPagamento.set(false);
+        this.erroPagamento.set('Não foi possível confirmar o status do pagamento.');
+      },
+    });
   }
 
   // ---------- conclusão ----------
