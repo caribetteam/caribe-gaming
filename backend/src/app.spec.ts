@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { FakeFirestore } from './testing/fake-firestore.js';
 
@@ -166,6 +166,59 @@ describe('backend API', () => {
       expect(stored).toMatchObject({ user_id: USER, customer_email: 'cliente@example.com', mp_preference_id: 'pref_1' });
       // Chaves só depois do pagamento
       expect(response.body.order.items[0].activation_keys).toEqual([]);
+    });
+
+    describe('pagador no modo teste do Mercado Pago', () => {
+      const realCustomer = { name: 'Cliente Real', email: 'real@gmail.com', cpfCnpj: '12345678901' };
+      const mutableEnv = () =>
+        env as { mercadoPagoAccessToken: string | undefined; mercadoPagoTestPayerEmail: string | undefined };
+
+      afterEach(() => {
+        mutableEnv().mercadoPagoAccessToken = 'TEST-access-token';
+        mutableEnv().mercadoPagoTestPayerEmail = undefined;
+      });
+
+      it('replaces any customer with the configured test buyer', async () => {
+        const { preferencePayer } = await import('./services/mercadopago.js');
+        mutableEnv().mercadoPagoTestPayerEmail = 'test_user_123@testuser.com';
+
+        expect(preferencePayer(realCustomer)).toEqual({ email: 'test_user_123@testuser.com' });
+      });
+
+      it('also uses the test buyer with test-user credentials (APP_USR-)', async () => {
+        const { preferencePayer } = await import('./services/mercadopago.js');
+        mutableEnv().mercadoPagoAccessToken = 'APP_USR-seller-test-user';
+        mutableEnv().mercadoPagoTestPayerEmail = 'test_user_123@testuser.com';
+
+        expect(preferencePayer(realCustomer)).toEqual({ email: 'test_user_123@testuser.com' });
+      });
+
+      it('never sends the real customer with TEST- credentials, even without a test buyer', async () => {
+        const { preferencePayer } = await import('./services/mercadopago.js');
+
+        expect(preferencePayer(realCustomer)).toBeUndefined();
+      });
+
+      it('sends the real customer with production credentials', async () => {
+        const { preferencePayer } = await import('./services/mercadopago.js');
+        mutableEnv().mercadoPagoAccessToken = 'APP_USR-production';
+
+        expect(preferencePayer(realCustomer)).toEqual({
+          name: 'Cliente Real',
+          email: 'real@gmail.com',
+          identification: { type: 'CPF', number: '12345678901' },
+        });
+      });
+
+      it('keeps the real customer e-mail on the order, for delivering the keys', async () => {
+        mutableEnv().mercadoPagoTestPayerEmail = 'test_user_123@testuser.com';
+        const response = await createOrder();
+
+        expect(response.status).toBe(201);
+        expect(db.current.read('orders', response.body.order.id)).toMatchObject({
+          customer_email: 'cliente@example.com',
+        });
+      });
     });
 
     it('uses the admin price override and refuses deactivated games', async () => {

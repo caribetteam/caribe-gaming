@@ -213,7 +213,8 @@ export class Checkout implements OnInit, OnDestroy {
   // Cartão
   bandeira = signal<string>('');
   parcelasOpcoes = computed(() => {
-    const total = this.carrinhoFacade.total();
+    // Depois que o pedido existe, vale o total calculado no backend.
+    const total = this.pedido() ? this.totalPedido() : this.carrinhoFacade.total();
     return Array.from({ length: 12 }, (_, i) => ({
       n: i + 1,
       texto: `${i + 1}x de ${this.moeda(total / (i + 1))} sem juros`,

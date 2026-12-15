@@ -23,6 +23,12 @@ const envSchema = z.object({
   MERCADOPAGO_API_URL: z.string().url().default('https://api.mercadopago.com'),
   MERCADOPAGO_ACCESS_TOKEN: optionalSecret,
   MERCADOPAGO_WEBHOOK_SECRET: optionalSecret,
+  // Modo teste: toda preferência sai com este comprador de teste (ex.: test_user_123@testuser.com),
+  // no lugar do e-mail/CPF do cliente. O Mercado Pago recusa contas reais com credenciais de teste.
+  MERCADOPAGO_TEST_PAYER_EMAIL: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.string().email().optional(),
+  ),
   // URL pública desta API, usada como notification_url do webhook (opcional em localhost).
   BACKEND_PUBLIC_URL: optionalUrl,
   // URL pública do site, para onde o Mercado Pago devolve o cliente.
@@ -73,6 +79,7 @@ export const env = {
   mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
   mercadoPagoAccessToken: values.MERCADOPAGO_ACCESS_TOKEN,
   mercadoPagoWebhookSecret: values.MERCADOPAGO_WEBHOOK_SECRET,
+  mercadoPagoTestPayerEmail: values.MERCADOPAGO_TEST_PAYER_EMAIL,
   backendPublicUrl: values.BACKEND_PUBLIC_URL?.replace(/\/$/, ''),
   publicAppUrl: values.PUBLIC_APP_URL.replace(/\/$/, ''),
   emailjs: {

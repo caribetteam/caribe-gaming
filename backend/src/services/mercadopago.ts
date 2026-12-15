@@ -44,6 +44,30 @@ const EXCLUDED_TYPES: Record<PaymentMethod, string[]> = {
   boleto: ['credit_card', 'debit_card', 'bank_transfer', 'prepaid_card'],
 };
 
+/** Credenciais de teste: token TEST-... ou um comprador de teste configurado. */
+export function isMercadoPagoTestMode(): boolean {
+  return Boolean(env.mercadoPagoAccessToken?.startsWith('TEST-') || env.mercadoPagoTestPayerEmail);
+}
+
+/**
+ * Pagador enviado na preferência. Em modo teste, o Mercado Pago só aceita pagadores
+ * que sejam usuários de teste: com o e-mail/CPF real do cliente o pagamento é recusado
+ * ("uma das partes é de teste"). Por isso, em teste, qualquer cliente paga como o
+ * comprador de teste de MERCADOPAGO_TEST_PAYER_EMAIL. O pedido continua com o e-mail
+ * real do cliente, que é para onde vão as chaves.
+ */
+export function preferencePayer(payer: CreatePreferenceInput['payer']): Record<string, unknown> | undefined {
+  if (isMercadoPagoTestMode()) {
+    // Sem comprador de teste configurado, não envia pagador: o Mercado Pago pede os dados na página dele.
+    return env.mercadoPagoTestPayerEmail ? { email: env.mercadoPagoTestPayerEmail } : undefined;
+  }
+  return {
+    name: payer.name,
+    email: payer.email,
+    identification: { type: payer.cpfCnpj.length === 14 ? 'CNPJ' : 'CPF', number: payer.cpfCnpj },
+  };
+}
+
 export class MercadoPagoService {
   ensureAvailable(): void {
     if (env.paymentsMode !== 'mercadopago' || !env.mercadoPagoAccessToken) {
@@ -63,7 +87,12 @@ export class MercadoPagoService {
 
   async createPreference(input: CreatePreferenceInput): Promise<MercadoPagoPreference> {
     this.ensureAvailable();
-    const document = input.payer.cpfCnpj;
+    const payer = preferencePayer(input.payer);
+    if (isMercadoPagoTestMode() && !env.mercadoPagoTestPayerEmail) {
+      log.warn('test credentials without MERCADOPAGO_TEST_PAYER_EMAIL: preference sent without payer', {
+        orderId: input.orderId,
+      });
+    }
     const notificationUrl = env.backendPublicUrl
       ? `${env.backendPublicUrl}/api/webhooks/mercado-pago`
       : undefined;
@@ -85,11 +114,7 @@ export class MercadoPagoService {
           unit_price: item.unitPriceCents / 100,
           currency_id: 'BRL',
         })),
-        payer: {
-          name: input.payer.name,
-          email: input.payer.email,
-          identification: { type: document.length === 14 ? 'CNPJ' : 'CPF', number: document },
-        },
+        ...(payer ? { payer } : {}),
         payment_methods: {
           excluded_payment_types: EXCLUDED_TYPES[input.paymentMethod].map((id) => ({ id })),
         },
