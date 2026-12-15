@@ -67,10 +67,15 @@ avaliações a cada 10 min.
    `email_error` e podem ser reenviadas pelo painel.
 
 No painel do Mercado Pago, cadastre o webhook em *Suas integrações → Webhooks* com o
-evento **Pagamentos** e copie a assinatura secreta para `MERCADOPAGO_WEBHOOK_SECRET`.
+evento **Pagamentos**, na URL `BACKEND_PUBLIC_URL/api/webhooks/mercado-pago`, e copie a
+assinatura secreta para `MERCADOPAGO_WEBHOOK_SECRET`.
 
-No EmailJS, em *Account → Security*, ligue **Allow EmailJS API for non-browser
-applications** e use a *Private Key* em `EMAILJS_PRIVATE_KEY`.
+No EmailJS, em *Account → Security → API Settings*, escolha **Server-side** e salve.
+Copie a *Private Key* (em *Account → General → API keys*) para `EMAILJS_PRIVATE_KEY`:
+nesse modo, envio sem ela é recusado.
+
+Mudanças no `.env` só valem depois de reiniciar o backend (o `npm run dev` recarrega
+com mudanças no código, não no `.env`).
 
 ## Painel admin
 
@@ -99,3 +104,7 @@ applications** e use a *Private Key* em `EMAILJS_PRIVATE_KEY`.
 - `npm run set-admin -- <email-ou-uid> [admin|customer]`: dá ou tira o acesso de admin. Grava
   `profiles/{uid}.role` e o custom claim `role` do token, que o site usa para mostrar o painel.
   A pessoa precisa sair e entrar de novo no site.
+- `npm run set-password -- <email-ou-uid>`: define ou troca a senha de uma conta (a senha é
+  digitada no terminal, sem aparecer). Uma conta que só entrava pelo Google passa a entrar
+  também com e-mail e senha. Antes, ative o provedor *E-mail/senha* no Firebase
+  (Authentication → Método de login).

@@ -8,7 +8,6 @@ import { Produtos } from './produtos';
 import { ProdutosService } from '../../core/services/produtos.service';
 import { CarrinhoFacade } from '../../core/facades/carrinho.facade';
 import { FavoritosService } from '../../core/services/favoritos.service';
-import { Router } from '@angular/router';
 
 // Mocks dos produtos
 const mockProdutos = [
@@ -17,7 +16,7 @@ const mockProdutos = [
     nome: 'The Witcher 3',
     precoPromocional: 'R$ 50,00',
     categorias: ['rpg'],
-    plataforma: ['PC'],
+    plataforma: 'PC',
     genero: 'RPG',
     imagem: 'witcher.jpg',
     slug: 'the-witcher-3'
@@ -27,7 +26,7 @@ const mockProdutos = [
     nome: 'The Sims 4',
     precoPromocional: 'Grátis',
     categorias: ['simulacao'],
-    plataforma: ['PC'],
+    plataforma: 'PC',
     genero: 'Simulação',
     imagem: 'sims.jpg',
     slug: 'the-sims-4'
@@ -51,10 +50,6 @@ const mockCarrinhoFacade = {
   adicionarProduto: vi.fn()
 };
 
-const mockRouter = {
-  navigate: vi.fn()
-};
-
 // ==========================================
 // 1. TESTE UNITÁRIO COM VITEST (Visão de Código)
 // ==========================================
@@ -68,8 +63,7 @@ describe('ProdutosComponent - Lógica do Código (Vitest)', () => {
       providers: [
         { provide: ProdutosService, useValue: mockProdutosService },
         { provide: FavoritosService, useValue: mockFavoritosService },
-        { provide: CarrinhoFacade, useValue: mockCarrinhoFacade },
-        { provide: Router, useValue: mockRouter }
+        { provide: CarrinhoFacade, useValue: mockCarrinhoFacade }
       ]
     });
 
@@ -90,8 +84,8 @@ describe('ProdutosComponent - Lógica do Código (Vitest)', () => {
 
   it('deve converter strings de preço no formato correto', () => {
     // Act & Assert: Chama o método de conversão
-    const precoFormatado = (component as any).converterPreco('R$ 50,00');
-    const precoGratis = (component as any).converterPreco('Grátis');
+    const precoFormatado = (component as any).extrairValorPreco('R$ 50,00');
+    const precoGratis = (component as any).extrairValorPreco('Grátis');
 
     expect(precoFormatado).toBe(50);
     expect(precoGratis).toBe(0);
@@ -108,8 +102,7 @@ describe('ProdutosComponent - Interface do Usuário (Testing Library)', () => {
       providers: [
         { provide: ProdutosService, useValue: mockProdutosService },
         { provide: FavoritosService, useValue: mockFavoritosService },
-        { provide: CarrinhoFacade, useValue: mockCarrinhoFacade },
-        { provide: Router, useValue: mockRouter }
+        { provide: CarrinhoFacade, useValue: mockCarrinhoFacade }
       ]
     });
 
@@ -118,7 +111,7 @@ describe('ProdutosComponent - Interface do Usuário (Testing Library)', () => {
     expect(screen.getByText('The Sims 4')).not.toBeNull();
 
     // 3. ACT: O usuário encontra a aba "Favoritos" pelo texto e clica nela
-    const abaFavoritos = screen.getByText(/favoritos/i);
+    const abaFavoritos = screen.getByRole('button', { name: /favoritos/i });
     await userEvent.click(abaFavoritos);
 
     // 4. ASSERT FINAL: Apenas o jogo favorito deve permanecer na tela para o usuário

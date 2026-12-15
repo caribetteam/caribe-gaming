@@ -207,6 +207,8 @@ npm run start          node dist/server.js
 npm run typecheck      tsc (código) + tsc -p tsconfig.test.json (testes)
 npm run test           vitest run (Firestore em memória, Steam e Mercado Pago simulados)
 npm run seed:products  grava as regras iniciais do catálogo
+npm run set-admin      dá ou tira o acesso de admin de uma conta
+npm run set-password   define a senha de uma conta (pede a senha no terminal)
 ```
 
 `APP_MODE=integrated` exige `FIREBASE_*`. `PAYMENTS_MODE=mercadopago` exige
@@ -316,14 +318,17 @@ Backend: `npm run typecheck`, `npm test` (19 testes) e `npm run build` passam.
 O primeiro `vitest run` logo depois de um build às vezes falha com
 "Cannot read properties of undefined (reading 'config')"; rodar de novo passa.
 
-Frontend: `npx tsc -p tsconfig.app.json --noEmit` e checagem estrita de templates
-(`ngc` com `strictTemplates`) passam. `ng build`/`ng test` exigem Node 24.15+.
-A suíte Vitest do frontend tem falhas legadas (plugin `@analogjs`: "cache.has is
-not a function" e testes que assumem telas antigas).
+Frontend: `npx tsc -p tsconfig.app.json --noEmit`, `ng build` e `npm test`
+(`ng test`, 24 testes) passam. `ng build`/`ng test` exigem Node 24.15+; com um Node
+mais antigo dá para rodar sem instalar nada:
+`npx -p node@24.15 node node_modules/@angular/cli/bin/ng.js test --watch=false`.
+O app não usa `zone.js`: estado mostrado na tela que muda depois de uma resposta
+assíncrona precisa ser `signal` ou chamar `ChangeDetectorRef.markForCheck()`.
+Mudanças no `backend/.env` só valem depois de reiniciar o backend.
 
 ## 9. Backlog recomendado
 
-1. Atualizar o Node para 24.15+ e consertar a suíte de testes do frontend.
+1. Atualizar o Node das máquinas de desenvolvimento para 24.15+.
 2. Confirmar o deploy do backend na Vercel (serviço Express em `vercel.json`).
 3. Mercado Pago real: credenciais de produção, webhook cadastrado e
    `BACKEND_PUBLIC_URL` público.
