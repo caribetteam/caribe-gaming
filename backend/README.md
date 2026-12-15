@@ -22,6 +22,7 @@ Variáveis principais (ver `.env.example`):
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | Conta de serviço do Firebase. Obrigatórias com `APP_MODE=integrated`. |
 | `PAYMENTS_MODE` | `demo` (padrão, pagamento simulado) ou `mercadopago` (cobrança real). |
 | `MERCADOPAGO_ACCESS_TOKEN`, `MERCADOPAGO_WEBHOOK_SECRET` | Obrigatórias com `PAYMENTS_MODE=mercadopago`. Token `TEST-...` usa o sandbox. |
+| `MERCADOPAGO_TEST_PAYER_EMAIL` | Modo teste: e-mail do comprador de teste. Toda preferência sai com ele no lugar do e-mail/CPF do cliente (o Mercado Pago recusa contas reais com credenciais de teste). As chaves continuam indo para o e-mail real do cliente. |
 | `PUBLIC_APP_URL` | Endereço do site (volta do Mercado Pago). |
 | `BACKEND_PUBLIC_URL` | URL pública do backend; sem ela o Mercado Pago não recebe `notification_url`. |
 | `EMAILJS_*` | E-mail com as chaves. Sem elas o pedido funciona, só não envia e-mail. |
