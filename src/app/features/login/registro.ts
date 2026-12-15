@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { ChangeDetectorRef, Component, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
   FormBuilder,
@@ -24,6 +24,9 @@ export class Registro {
   carregando: boolean = false;
   mostrarSenha = false;
   mostrarConfirmacao = false;
+
+  // O app não usa zone.js: sem isto, a tela não se atualiza quando o Firebase responde.
+  private cdr = inject(ChangeDetectorRef);
 
   constructor(
     private fb: FormBuilder,
@@ -67,6 +70,7 @@ export class Registro {
         this.carregando = false;
         this.mensagemErro = this.traduzirErro(erro.code);
         console.error(erro);
+        this.cdr.markForCheck();
       },
     });
   }
