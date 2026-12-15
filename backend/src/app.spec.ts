@@ -210,6 +210,47 @@ describe('backend API', () => {
         });
       });
 
+      describe('trava de conta de teste', () => {
+        afterEach(async () => {
+          vi.unstubAllGlobals();
+          (await import('./services/mercadopago.js')).resetTestAccountCheck();
+        });
+
+        function stubAccount(tags: string[]) {
+          const fetchMock = vi.fn().mockResolvedValue(
+            new Response(JSON.stringify({ id: 1, tags }), { status: 200 }),
+          );
+          vi.stubGlobal('fetch', fetchMock);
+          return fetchMock;
+        }
+
+        it('accepts TEST- credentials without asking the Mercado Pago', async () => {
+          const { MercadoPagoService } = await import('./services/mercadopago.js');
+          const fetchMock = stubAccount([]);
+
+          await expect(new MercadoPagoService().ensureTestAccount()).resolves.toBeUndefined();
+          expect(fetchMock).not.toHaveBeenCalled();
+        });
+
+        it('accepts an APP_USR- token of a test user', async () => {
+          const { MercadoPagoService } = await import('./services/mercadopago.js');
+          mutableEnv().mercadoPagoAccessToken = 'APP_USR-seller-test-user';
+          stubAccount(['test_user', 'normal']);
+
+          await expect(new MercadoPagoService().ensureTestAccount()).resolves.toBeUndefined();
+        });
+
+        it('refuses an APP_USR- token of a real account', async () => {
+          const { MercadoPagoService } = await import('./services/mercadopago.js');
+          mutableEnv().mercadoPagoAccessToken = 'APP_USR-real-account';
+          stubAccount(['normal']);
+
+          await expect(new MercadoPagoService().ensureTestAccount()).rejects.toMatchObject({
+            code: 'payments_test_account_required',
+          });
+        });
+      });
+
       it('keeps the real customer e-mail on the order, for delivering the keys', async () => {
         mutableEnv().mercadoPagoTestPayerEmail = 'test_user_123@testuser.com';
         const response = await createOrder();
