@@ -330,6 +330,10 @@ Mudanças no `backend/.env` só valem depois de reiniciar o backend.
 
 1. Atualizar o Node das máquinas de desenvolvimento para 24.15+.
 2. Confirmar o deploy do backend na Vercel (serviço Express em `vercel.json`).
+   No servidor do site (SSR), liberar o domínio público: `allowedHosts` em
+   `angular.json` está vazio, então o SSR responde 400 para qualquer host até
+   receber `NG_ALLOWED_HOSTS=seu-dominio.com` (variável de ambiente) ou o domínio
+   na lista.
 3. Mercado Pago real: credenciais de produção, webhook cadastrado e
    `BACKEND_PUBLIC_URL` público.
 4. Importar chaves reais pelo painel antes de vender de verdade.

@@ -1,7 +1,7 @@
 // Sobe o backend (porta 3000) e, quando ele estiver respondendo, o site (porta 4200): `npm run dev`.
 // Ctrl+C encerra os dois.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const BACKEND_HEALTH = 'http://127.0.0.1:3000/health';
 const ESPERA_MAX_MS = 90_000;
@@ -10,9 +10,24 @@ const AVISO = '\x1b[33m[dev]\x1b[0m ';
 const ERRO = '\x1b[31m[dev]\x1b[0m ';
 
 // ---------- conferências antes de subir ----------
+// Não basta a pasta node_modules existir: trocar de branch (ou um npm install interrompido)
+// pode deixar a pasta lá, mas sem pacotes. Por isso confere pacote por pacote.
+function pacotesFaltando(pasta) {
+  const pkg = JSON.parse(readFileSync(`${pasta}/package.json`, 'utf8'));
+  const nomes = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+  return nomes.filter((nome) => !existsSync(`${pasta}/node_modules/${nome}/package.json`));
+}
+
 const faltando = [];
-if (!existsSync('backend/node_modules')) faltando.push('dependências do backend → rode: cd backend && npm install');
-if (!existsSync('node_modules')) faltando.push('dependências do site → rode: npm install');
+for (const [pasta, nome, comando] of [
+  ['backend', 'backend', 'cd backend && npm install'],
+  ['.', 'site', 'npm install'],
+]) {
+  const ausentes = pacotesFaltando(pasta);
+  if (ausentes.length === 0) continue;
+  const lista = ausentes.slice(0, 5).join(', ') + (ausentes.length > 5 ? ` e mais ${ausentes.length - 5}` : '');
+  faltando.push(`dependências do ${nome} incompletas (${lista}) → rode: ${comando}`);
+}
 if (faltando.length) {
   console.error(ERRO + 'Não dá para iniciar ainda:\n  - ' + faltando.join('\n  - '));
   process.exit(1);
