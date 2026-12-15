@@ -1,17 +1,47 @@
-import { ApplicationConfig, provideBrowserGlobalErrorListeners } from '@angular/core';
-import { provideHttpClient } from '@angular/common/http';
-import { provideRouter, withInMemoryScrolling } from '@angular/router';
-import { provideFirebaseApp, initializeApp } from '@angular/fire/app';
-import { provideAuth, getAuth } from '@angular/fire/auth';
-import { provideFirestore, getFirestore } from '@angular/fire/firestore';
-import { environment } from '../environments/environment';
 
-import { routes } from './app.routes';
+import {
+  ApplicationConfig,
+  provideBrowserGlobalErrorListeners,
+} from '@angular/core';
+
+import {
+  provideHttpClient,
+  withInterceptors,
+} from '@angular/common/http';
+
+import {
+  provideRouter,
+  withInMemoryScrolling,
+} from '@angular/router';
+
+import {
+  provideFirebaseApp,
+  initializeApp,
+} from '@angular/fire/app';
+
+import {
+  provideAuth,
+  getAuth,
+} from '@angular/fire/auth';
+
+import {
+  provideFirestore,
+  getFirestore,
+} from '@angular/fire/firestore';
+
 import { provideClientHydration } from '@angular/platform-browser';
+
+import { environment } from '../environments/environment';
+import { routes } from './app.routes';
+
+import {
+  backendAuthInterceptor,
+} from './core/interceptors/backend-auth.interceptor';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
+
     provideRouter(
       routes,
       withInMemoryScrolling({
@@ -19,10 +49,18 @@ export const appConfig: ApplicationConfig = {
         anchorScrolling: 'enabled',
       }),
     ),
+
     provideClientHydration(),
-    provideHttpClient(),
+
+    // Registra o interceptor de autenticação do backend
+    provideHttpClient(
+      withInterceptors([backendAuthInterceptor]),
+    ),
+
     provideFirebaseApp(() => initializeApp(environment.firebase)),
+
     provideAuth(() => getAuth()),
+
     provideFirestore(() => getFirestore()),
   ],
 };
