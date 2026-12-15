@@ -90,7 +90,7 @@ export class Produtos implements OnInit {
 
   readonly faixasPreco = [
     { id: 'todos', nome: 'Todos' },
-    { id: 'gratis', nome: 'Grátis' },
+    
     { id: '0-50', nome: 'Até R$50' },
     { id: '50-100', nome: 'R$50 – R$100' },
     { id: 'acima-100', nome: 'Acima de R$100' },
@@ -241,9 +241,7 @@ export class Produtos implements OnInit {
 
     // 4. Faixa de preço
     switch (this.faixaPrecoAtiva) {
-      case 'gratis':
-        resultado = resultado.filter((p) => this.ehGratis(p));
-        break;
+     
       case '0-50':
         resultado = resultado.filter((p) => this.temPreco(p) && this.valorPreco(p) <= 50);
         break;
