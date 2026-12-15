@@ -1,5 +1,10 @@
 # CARIBE GAMING — AI PROJECT CONTEXT
 
+> **Desatualizado.** Esta é uma foto do projeto feita em 2026-09-21 (branch `tayssafreire`).
+> Muita coisa mudou depois: a RAWG passou para o backend (a chave não fica mais no site),
+> o `server/mp-backend` foi removido e o build e os testes passam. O estado atual está em
+> [docs/technical-context.md](docs/technical-context.md).
+
 ## 0. Snapshot Metadata
 
 | Campo | Estado auditado |

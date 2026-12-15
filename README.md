@@ -110,7 +110,10 @@ This will compile your project and store the build artifacts in the `dist/` dire
 
 ## Running unit tests
 
-Front: `npm test` (Vitest). Backend: `cd backend && npm test`.
+Front: `npm test` (roda `ng test`, com Vitest por baixo; exige Node 24.15+). Backend: `cd backend && npm test`.
+
+Os providers comuns a todos os testes do front (Firebase falso, roteador e HTTP) ficam em
+`src/test-providers.ts`.
 
 ## Running end-to-end tests
 
