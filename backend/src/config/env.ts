@@ -55,7 +55,12 @@ if (values.APP_MODE === 'integrated') {
   required.push('FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY');
 }
 if (values.PAYMENTS_MODE === 'mercadopago') {
-  required.push('MERCADOPAGO_ACCESS_TOKEN', 'MERCADOPAGO_WEBHOOK_SECRET');
+  required.push('MERCADOPAGO_ACCESS_TOKEN');
+  // O webhook só é chamado com URL pública; em localhost ele não chega, e a volta do
+  // Mercado Pago confere o pagamento. Sem o segredo, a rota do webhook responde 503.
+  if (values.BACKEND_PUBLIC_URL) {
+    required.push('MERCADOPAGO_WEBHOOK_SECRET');
+  }
 }
 const missing = required.filter((key) => !values[key as keyof typeof values]);
 if (missing.length > 0) {

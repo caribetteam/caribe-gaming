@@ -56,8 +56,11 @@ export function isMercadoPagoTestMode(): boolean {
  * comprador de teste de MERCADOPAGO_TEST_PAYER_EMAIL. O pedido continua com o e-mail
  * real do cliente, que é para onde vão as chaves.
  */
-export function preferencePayer(payer: CreatePreferenceInput['payer']): Record<string, unknown> | undefined {
-  if (isMercadoPagoTestMode()) {
+export function preferencePayer(
+  payer: CreatePreferenceInput['payer'],
+  testMode = isMercadoPagoTestMode(),
+): Record<string, unknown> | undefined {
+  if (testMode) {
     // Sem comprador de teste configurado, não envia pagador: o Mercado Pago pede os dados na página dele.
     return env.mercadoPagoTestPayerEmail ? { email: env.mercadoPagoTestPayerEmail } : undefined;
   }
@@ -68,7 +71,42 @@ export function preferencePayer(payer: CreatePreferenceInput['payer']): Record<s
   };
 }
 
+/** Resultado da checagem da conta do token (feita uma vez por processo). */
+let testAccountCheck: Promise<boolean> | undefined;
+
+/** Só para os testes automatizados. */
+export function resetTestAccountCheck(): void {
+  testAccountCheck = undefined;
+}
+
 export class MercadoPagoService {
+  /**
+   * Este projeto só cobra com conta de teste. Token TEST-... é sempre sandbox; um token
+   * APP_USR-... só é aceito se a conta dele for um usuário de teste (tag `test_user`).
+   * Com token de conta real, nenhuma preferência é criada.
+   */
+  async ensureTestAccount(): Promise<void> {
+    if (env.mercadoPagoAccessToken?.startsWith('TEST-')) return;
+    testAccountCheck ??= this.request<{ id?: number; tags?: string[] }>('/users/me', { method: 'GET' })
+      .then((user) => {
+        const isTest = Array.isArray(user.tags) && user.tags.includes('test_user');
+        log.info('mercadopago account checked', { accountId: user.id, isTest });
+        return isTest;
+      })
+      .catch((error: unknown) => {
+        testAccountCheck = undefined; // tenta de novo na próxima compra
+        throw error;
+      });
+    if (!(await testAccountCheck)) {
+      log.error('MERCADOPAGO_ACCESS_TOKEN is not from a test account: payment refused');
+      throw new HttpError(
+        503,
+        'Pagamentos só funcionam com a conta de teste do Mercado Pago.',
+        'payments_test_account_required',
+      );
+    }
+  }
+
   ensureAvailable(): void {
     if (env.paymentsMode !== 'mercadopago' || !env.mercadoPagoAccessToken) {
       throw new HttpError(
@@ -87,8 +125,10 @@ export class MercadoPagoService {
 
   async createPreference(input: CreatePreferenceInput): Promise<MercadoPagoPreference> {
     this.ensureAvailable();
-    const payer = preferencePayer(input.payer);
-    if (isMercadoPagoTestMode() && !env.mercadoPagoTestPayerEmail) {
+    await this.ensureTestAccount();
+    // Daqui em diante a conta é sempre de teste: o cliente real nunca vai como pagador.
+    const payer = preferencePayer(input.payer, true);
+    if (!env.mercadoPagoTestPayerEmail) {
       log.warn('test credentials without MERCADOPAGO_TEST_PAYER_EMAIL: preference sent without payer', {
         orderId: input.orderId,
       });
