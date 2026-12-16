@@ -132,29 +132,27 @@
             <span class="icone-esgotado">🙁</span>
             <div class="texto-esgotado">
               <strong>{{ semChave ? 'Sem estoque no momento' : 'Produto Esgotado' }}</strong>
-              <p *ngIf="semChave">Estamos sem chaves deste jogo agora. Deixe seu e-mail e avisamos assim que chegar.</p>
+              <p *ngIf="semChave">Estamos sem chaves deste jogo agora. Avisamos por e-mail assim que chegar.</p>
               <p *ngIf="!semChave">Este jogo não está disponível para venda no momento.</p>
             </div>
           </div>
 
-          <form class="aviso-estoque" *ngIf="!emEstoque && semChave && !avisoPedido" (ngSubmit)="pedirAviso()">
+          <!-- O aviso vai para o e-mail da conta logada (ninguém cadastra o e-mail de outra pessoa). -->
+          <form class="aviso-estoque" *ngIf="!emEstoque && semChave && !avisoPedido && emailConta" (ngSubmit)="pedirAviso()">
             <label for="email-aviso">Avise-me quando chegar</label>
             <div class="aviso-linha">
-              <input
-                id="email-aviso"
-                name="emailAviso"
-                type="email"
-                autocomplete="email"
-                placeholder="seu@email.com"
-                [(ngModel)]="emailAviso"
-                required
-              />
+              <input id="email-aviso" name="emailAviso" type="email" [value]="emailConta" readonly />
               <button type="submit" class="btn-avisar" [disabled]="enviandoAviso">
                 {{ enviandoAviso ? 'Enviando...' : '🔔 Avisar' }}
               </button>
             </div>
             <small class="aviso-erro" *ngIf="erroAviso" role="alert">{{ erroAviso }}</small>
           </form>
+
+          <p class="aviso-estoque" *ngIf="!emEstoque && semChave && !avisoPedido && !emailConta">
+            <a [routerLink]="['/login']" [queryParams]="{ returnUrl: urlAtual }">Entre na sua conta</a>
+            para ser avisado por e-mail quando o jogo chegar.
+          </p>
 
           <p class="aviso-ok" *ngIf="!emEstoque && avisoPedido" role="status">
             ✅ Pronto! Vamos mandar um e-mail para <strong>{{ emailAviso }}</strong> quando o jogo chegar.

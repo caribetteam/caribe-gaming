@@ -49,7 +49,7 @@ export function invalidateProductsList(): void {
 productsRouter.get('/products', async (_request, response, next) => {
   try {
     if (listCache && listCache.expires > Date.now()) {
-      response.set('Cache-Control', 'public, max-age=60').json({ products: listCache.value });
+      response.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600').json({ products: listCache.value });
       return;
     }
     let products;
@@ -63,7 +63,7 @@ productsRouter.get('/products', async (_request, response, next) => {
     products.sort((a, b) => a.name.localeCompare(b.name));
     const list = products.map(publicProduct);
     listCache = { expires: Date.now() + LIST_TTL_MS, value: list };
-    response.set('Cache-Control', 'public, max-age=60').json({ products: list });
+    response.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600').json({ products: list });
   } catch (error) {
     next(error);
   }

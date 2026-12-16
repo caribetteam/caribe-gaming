@@ -1,17 +1,18 @@
 import { Injectable, inject, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import { HttpClient, HttpParams } from '@angular/common/http';
-import {
-  Observable, EMPTY, forkJoin, of, timer, map, catchError, shareReplay, switchMap, scan, combineLatest, take,
-} from 'rxjs';
-import { EstoqueService, temEstoque } from './estoque.service';
+import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
+import { Observable, EMPTY, forkJoin, of, map, catchError, shareReplay, switchMap } from 'rxjs';
+import { CatalogoLoja, LojaService } from './loja.service';
+import { environment } from '../../../environments/environment';
 import { DetalhesJogo, JogoCard, Dlc, CATALOGO } from '../models/jogo';
 
-// A Steam é consultada pelo backend (proxy com cache em /api/steam), que aplica as regras do
-// admin (jogo fora de venda, preço próprio). Se o backend falhar, cai no plano B: os rewrites
-// /steam e /webapi (vercel.json, proxy.conf.json e src/server.ts) vão direto para a Steam, para
-// a vitrine nunca ficar vazia. O preço cobrado é sempre recalculado no backend ao criar o pedido.
-const STEAM = '/api/steam';
+// A vitrine vem pronta do backend numa requisição só (/api/catalogo, via LojaService) e a
+// página do jogo também (/api/jogos/:appid). O backend aplica as regras do admin (jogo fora
+// de venda, preço próprio) e guarda tudo em cache. Se o backend falhar, cai no plano B: os
+// rewrites /steam e /webapi (vercel.json, proxy.conf.json e src/server.ts) vão direto para a
+// Steam, para a vitrine nunca ficar vazia. O preço cobrado é sempre recalculado no backend.
+const STEAM = `${environment.backendUrl}/api/steam`;
+const JOGOS = `${environment.backendUrl}/api/jogos`;
 const RESERVA: Record<'appdetails' | 'appreviews' | 'browse', string> = {
   appdetails: '/steam/api/appdetails',
   appreviews: '/steam/appreviews',
@@ -19,7 +20,6 @@ const RESERVA: Record<'appdetails' | 'appreviews' | 'browse', string> = {
 };
 /** Depois de uma falha do backend, vai direto ao plano B por este tempo (evita esperar duas vezes). */
 const PAUSA_BACKEND_MS = 60 * 1000;
-const INTERVALO_ATUALIZACAO = 5 * 60 * 1000; // 5 minutos
 const TAMANHO_LOTE = 40;
 const STEAM_ASSETS = 'https://shared.fastly.steamstatic.com/store_item_assets/';
 
@@ -65,7 +65,7 @@ export class JogosApiService {
   private capaCache = new Map<number, Observable<string | null>>();
   private horizontalCache = new Map<number, Observable<string | null>>();
   private backendFalhouEm = 0;
-  private estoqueService = inject(EstoqueService);
+  private loja = inject(LojaService);
 
   /** GET na Steam: primeiro pelo backend; se ele falhar, pelo rewrite direto (plano B). */
   private steamGet<T = any>(
@@ -90,22 +90,16 @@ export class JogosApiService {
   }
   
 
-  // Consulta os preços agora e repete a cada 5 min. Se uma consulta falhar, mantém os últimos preços.
-  // refCount: true -> para de consultar quando nenhuma tela estiver usando a lista.
-  private precos$: Observable<any> = this.noNavegador
-    ? timer(0, INTERVALO_ATUALIZACAO).pipe(
-        switchMap(() => this.buscarPrecos(CATALOGO.map((g) => g.appid))),
-        scan((anterior: any, atual: any) => atual ?? anterior, {}),
-        shareReplay({ bufferSize: 1, refCount: true })
-      )
-    : EMPTY;
-
   // Preços de vários jogos, em lotes. Devolve null se todos os lotes falharem.
-  private buscarPrecos(ids: number[]): Observable<any | null> {
-    const requisicoes = dividir(ids, TAMANHO_LOTE).map((lote) =>
-      this.steamGet('appdetails', { appids: lote.join(','), cc: 'br', filters: 'price_overview' })
-        .pipe(catchError(() => of(null)))
-    );
+  // direto = plano B (backend fora): vai direto na Steam, sem tentar o backend antes.
+  private buscarPrecos(ids: number[], direto = false): Observable<any | null> {
+    const requisicoes = dividir(ids, TAMANHO_LOTE).map((lote) => {
+      const params = { appids: lote.join(','), cc: 'br', filters: 'price_overview' };
+      const consulta$ = direto
+        ? this.http.get<any>(RESERVA.appdetails, { params: new HttpParams({ fromObject: params }) })
+        : this.steamGet('appdetails', params);
+      return consulta$.pipe(catchError(() => of(null)));
+    });
 
     return forkJoin(requisicoes).pipe(
       map((respostas) => {
@@ -115,9 +109,15 @@ export class JogosApiService {
     );
   }
 
+  /**
+   * Vitrine: sai do catálogo da loja (1 requisição, compartilhada). Se o backend estiver fora,
+   * plano B: preços direto da Steam, sem informação de estoque (ninguém aparece esgotado).
+   */
   listar(opts: { q?: string; plataforma?: 'pc' | 'ps'; pagina?: number } = {}): Observable<JogoCard[]> {
-    return combineLatest([this.precos$, this.estoqueService.comEstoque$]).pipe(
-      map(([json, chaves]: [any, Set<number> | null]) =>
+    if (!this.noNavegador) return EMPTY;
+    return this.loja.catalogo().pipe(
+      switchMap((catalogo) => (catalogo ? of(vitrineDoCatalogo(catalogo)) : this.vitrineReserva())),
+      map((vitrine) =>
         CATALOGO.map((g) => ({
           id: g.appid,
           nome: g.nome,
@@ -127,11 +127,9 @@ export class JogosApiService {
           generos: g.generos,
           categorias: g.categorias,
           gratis: g.gratis === true,
-          // caribe_indisponivel: jogo desativado pelo admin (aplicado pelo backend)
-          // sem chave no estoque também conta como esgotado
-          estoque:
-            g.estoque !== false && !json?.[g.appid]?.data?.caribe_indisponivel && temEstoque(chaves, g.appid),
-          preco: formatarPreco(json?.[g.appid]?.data?.price_overview),
+          // fora de venda pelo admin ou sem chave no estoque: esgotado
+          estoque: g.estoque !== false && !vitrine.indisponiveis.has(g.appid) && vitrine.temChave(g.appid),
+          preco: formatarPreco(vitrine.precos[g.appid]),
         })).filter((j) => {
           const okQ = !opts.q || j.nome.toLowerCase().includes(opts.q.toLowerCase());
           const okP =
@@ -201,6 +199,44 @@ export class JogosApiService {
   }
 
 
+  /** Plano B da vitrine (backend fora): preços direto da Steam, em lotes. */
+  private vitrineReserva(): Observable<Vitrine> {
+    return this.buscarPrecos(CATALOGO.map((g) => g.appid), true).pipe(
+      map((json: any) => ({
+        precos: Object.fromEntries(
+          Object.entries(json ?? {}).map(([appid, r]: [string, any]) => [appid, r?.data?.price_overview]),
+        ),
+        indisponiveis: new Set<number>(),
+        temChave: () => true,
+      })),
+    );
+  }
+
+  /**
+   * Texto curto e imagens dos banners da home, todos numa requisição.
+   * Jogo sem resposta fica de fora (a home usa o que já tem do catálogo).
+   */
+  obterDestaques(ids: number[]): Observable<Record<number, DestaqueJogo>> {
+    if (!this.noNavegador || ids.length === 0) return of({});
+    const params = new HttpParams({ fromObject: { ids: ids.slice(0, 12).join(',') } });
+    return this.http
+      .get<{ highlights: Record<string, { short_description: string; header_image: string | null; screenshot: string | null }> }>(
+        `${JOGOS}/destaques`,
+        { params },
+      )
+      .pipe(
+        map(({ highlights }) =>
+          Object.fromEntries(
+            Object.entries(highlights).map(([appid, h]) => [
+              Number(appid),
+              { descricao: h.short_description, header: h.header_image, screenshot: h.screenshot },
+            ]),
+          ),
+        ),
+        catchError(() => of({})),
+      );
+  }
+
   obterJogo(id: string): Observable<DetalhesJogo> {
     if (!this.noNavegador) return EMPTY;
 
@@ -265,53 +301,96 @@ export class JogosApiService {
     };
   }
 
+  /**
+   * Página do jogo: uma requisição (detalhes + nota da Steam + estoque). Se o backend estiver
+   * fora, plano B direto na Steam (sem nota e sem estoque: ninguém aparece esgotado).
+   */
   private buscarDetalhe(appid: number): Observable<DetalhesJogo> {
     const meta = CATALOGO.find((g) => g.appid === appid);
+    if (!meta) return new Observable<DetalhesJogo>((s) => s.error(new Error('jogo não encontrado')));
 
-    return forkJoin({
-      detalhes: this.steamGet('appdetails', { appids: appid, cc: 'br', l: 'portuguese' }),
-      reviews: this.steamGet('appreviews', { json: 1, language: 'all', purchase_type: 'all', num_per_page: 0 }, appid)
-        .pipe(catchError(() => of(null))),
-      chaves: this.estoqueService.comEstoque$.pipe(take(1)),
-    }).pipe(
-      map(({ detalhes, reviews, chaves }) => {
-        const d = detalhes?.[appid]?.data;
-        if (!meta || !d) throw new Error('jogo não encontrado');
+    const reserva$ = this.http
+      .get<any>(RESERVA.appdetails, { params: new HttpParams({ fromObject: { appids: appid, cc: 'br', l: 'portuguese' } }) })
+      .pipe(map((json) => ({ details: json?.[appid]?.data, steam_reviews: null, in_stock: null }) as JogoDaLoja));
 
-        const q = reviews?.query_summary;
-        const avaliacao = q?.total_reviews
-          ? { nota: ((q.total_positive / q.total_reviews) * 5).toFixed(1), total: q.total_reviews }
-          : null;
-
-        const screenshots: string[] = (d.screenshots ?? []).map((s: any) => s.path_full);
-        const urlCapa = capaDe(meta);
-
-        return {
-          id: appid,
-          nome: d.name,
-          background_image: d.header_image,
-          descricao: d.short_description,
-          plataformas: meta.plataformas.join(' / '),
-          desenvolvedoras: (d.developers ?? []).join(', '),
-          distribuidoras: (d.publishers ?? []).join(', '),
-          dataLancamento: d.release_date?.date ?? '',
-          classificacaoEtaria: d.ratings?.dejus?.rating ?? String(d.required_age ?? 0),
-          generos: (d.genres ?? []).map((g: any) => g.description).join(', '),
-          caracteristicas: (d.categories ?? []).map((c: any) => c.description as string),
-          dlcIds: (d.dlc ?? []) as number[],
-          capa: urlCapa,
-          imagens: [urlCapa, ...screenshots], // a capa fica na posição 0 da galeria
-          requisitos: {
-            minimos: limparRequisitos(d.pc_requirements?.minimum),
-            recomendados: limparRequisitos(d.pc_requirements?.recommended),
-          },
-          gratis: meta.gratis === true || d.is_free === true,
-          estoque: meta.estoque !== false && !d.caribe_indisponivel && temEstoque(chaves, appid),
-          semChave: meta.estoque !== false && !d.caribe_indisponivel && !temEstoque(chaves, appid),
-          preco: formatarPreco(d.price_overview),
-          avaliacao,
-        } as DetalhesJogo;
-      })
+    return this.http.get<JogoDaLoja>(`${JOGOS}/${appid}`).pipe(
+      catchError((erro: HttpErrorResponse) => {
+        if (erro.status === 404 || erro.status === 400) throw erro; // não existe: o plano B daria o mesmo
+        return reserva$;
+      }),
+      map((jogo) => paraDetalhes(appid, meta, jogo)),
     );
   }
+}
+
+/** Resposta de GET /api/jogos/:appid. */
+interface JogoDaLoja {
+  details: any;
+  steam_reviews: { total_reviews: number; total_positive: number } | null;
+  in_stock: boolean | null;
+}
+
+/** Texto curto e imagens de um jogo em destaque na home. */
+export interface DestaqueJogo {
+  descricao: string;
+  header: string | null;
+  screenshot: string | null;
+}
+
+/** O que a vitrine usa do catálogo. */
+interface Vitrine {
+  precos: Record<string | number, any>;
+  indisponiveis: Set<number>;
+  temChave: (appid: number) => boolean;
+}
+
+function vitrineDoCatalogo(catalogo: CatalogoLoja): Vitrine {
+  const comChave = catalogo.in_stock === null ? null : new Set(catalogo.in_stock);
+  return {
+    precos: catalogo.prices,
+    indisponiveis: new Set(catalogo.unavailable),
+    // sem informação de estoque, ninguém aparece esgotado (o backend confere na compra)
+    temChave: (appid) => comChave === null || comChave.has(appid),
+  };
+}
+
+function paraDetalhes(appid: number, meta: (typeof CATALOGO)[number], jogo: JogoDaLoja): DetalhesJogo {
+  const d = jogo?.details;
+  if (!d) throw new Error('jogo não encontrado');
+
+  const q = jogo.steam_reviews;
+  const avaliacao = q?.total_reviews
+    ? { nota: ((q.total_positive / q.total_reviews) * 5).toFixed(1), total: q.total_reviews }
+    : null;
+
+  const screenshots: string[] = (d.screenshots ?? []).map((s: any) => s.path_full);
+  const urlCapa = capaDe(meta);
+  const aVenda = meta.estoque !== false && !d.caribe_indisponivel;
+
+  return {
+    id: appid,
+    nome: d.name,
+    background_image: d.header_image,
+    descricao: d.short_description,
+    plataformas: meta.plataformas.join(' / '),
+    desenvolvedoras: (d.developers ?? []).join(', '),
+    distribuidoras: (d.publishers ?? []).join(', '),
+    dataLancamento: d.release_date?.date ?? '',
+    classificacaoEtaria: d.ratings?.dejus?.rating ?? String(d.required_age ?? 0),
+    generos: (d.genres ?? []).map((g: any) => g.description).join(', '),
+    caracteristicas: (d.categories ?? []).map((c: any) => c.description as string),
+    dlcIds: (d.dlc ?? []) as number[],
+    capa: urlCapa,
+    imagens: [urlCapa, ...screenshots], // a capa fica na posição 0 da galeria
+    requisitos: {
+      minimos: limparRequisitos(d.pc_requirements?.minimum),
+      recomendados: limparRequisitos(d.pc_requirements?.recommended),
+    },
+    gratis: meta.gratis === true || d.is_free === true,
+    // in_stock null = estoque desconhecido: não marca como esgotado
+    estoque: aVenda && jogo.in_stock !== false,
+    semChave: aVenda && jogo.in_stock === false,
+    preco: formatarPreco(d.price_overview),
+    avaliacao,
+  } as DetalhesJogo;
 }

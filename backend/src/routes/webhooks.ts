@@ -50,6 +50,15 @@ webhooksRouter.post('/webhooks/mercado-pago', async (request, response, next) =>
       return;
     }
 
+    // A API /v1/payments só conhece ids numéricos. Pagamentos da API de Orders (PAY...) chegam
+    // também pela notificação `order`; consultar /v1/payments daria erro e o Mercado Pago
+    // reenviaria a notificação para sempre.
+    if (type === 'payment' && !/^\d{1,30}$/.test(dataId)) {
+      log.info('webhook payment of the Orders API ignored (handled by the order notification)', { dataId });
+      response.status(200).json({ received: true, ignored: true });
+      return;
+    }
+
     const result = type === 'order' ? await reconcileMpOrder(dataId, log) : await reconcilePayment(dataId, log);
     response.status(200).json({ received: true, orderStatus: result?.status ?? null });
   } catch (error) {

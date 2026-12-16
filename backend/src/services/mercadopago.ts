@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
@@ -104,6 +104,21 @@ export function testPayer(method: PaymentMethod): Record<string, unknown> {
         }
       : {}),
   };
+}
+
+/**
+ * X-Idempotency-Key da cobrança. Fixa por tentativa: se a resposta se perder (timeout) e a
+ * mesma tentativa for repetida, o Mercado Pago devolve a mesma order em vez de cobrar de novo.
+ * - Cartão: pedido + token. O token do cartão é de uso único, então outro cartão (ou o
+ *   mesmo cartão digitado de novo) gera outro token e uma tentativa nova.
+ * - Pix/boleto: uma cobrança por pedido.
+ */
+export function mpIdempotencyKey(input: Pick<CreateMpOrderInput, 'orderId' | 'paymentMethod' | 'card'>): string {
+  const base =
+    input.paymentMethod === 'cartao'
+      ? `card:${input.orderId}:${input.card?.token ?? ''}`
+      : `${input.paymentMethod}:${input.orderId}`;
+  return createHash('sha256').update(base).digest('hex');
 }
 
 /** Primeiro pagamento da order (a integração cria sempre um só). */
@@ -239,8 +254,7 @@ export class MercadoPagoService {
     try {
       return await this.request<MercadoPagoOrder>('/v1/orders', {
         method: 'POST',
-        // Cada tentativa é uma cobrança nova (um cartão recusado pode ser trocado por outro).
-        headers: { 'X-Idempotency-Key': randomUUID() },
+        headers: { 'X-Idempotency-Key': mpIdempotencyKey(input) },
         body: JSON.stringify({
           type: 'online',
           processing_mode: 'automatic',
@@ -264,6 +278,15 @@ export class MercadoPagoService {
   async getOrder(mpOrderId: string): Promise<MercadoPagoOrder> {
     this.ensureAvailable();
     return this.request<MercadoPagoOrder>(`/v1/orders/${encodeURIComponent(mpOrderId)}`, { method: 'GET' });
+  }
+
+  /** Cancela uma order ainda não paga (o QR code do Pix / boleto deixa de valer). */
+  async cancelOrder(mpOrderId: string): Promise<MercadoPagoOrder> {
+    this.ensureAvailable();
+    return this.request<MercadoPagoOrder>(`/v1/orders/${encodeURIComponent(mpOrderId)}/cancel`, {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': createHash('sha256').update(`cancel:${mpOrderId}`).digest('hex') },
+    });
   }
 
   async getPayment(paymentId: string): Promise<MercadoPagoPayment> {

@@ -1,9 +1,9 @@
 import { render, screen } from '@testing-library/angular';
 import { NO_ERRORS_SCHEMA } from '@angular/core';
-import { describe, it, expect } from 'vitest';
-import { EMPTY, of } from 'rxjs';
+import { describe, it, expect, vi } from 'vitest';
+import { BehaviorSubject, EMPTY, of } from 'rxjs';
 
-import { Home } from './home';
+import { Home, assinaturaCatalogo } from './home';
 import { CarrinhoFacade } from '../../core/facades/carrinho.facade';
 import { JogosApiService } from '../../core/services/jogos-api.service';
 import { JogoCard } from '../../core/models/jogo';
@@ -39,6 +39,7 @@ const catalogo: JogoCard[] = [
 const jogosApiFalso = {
   listar: () => of(catalogo),
   obterJogo: () => EMPTY,
+  obterDestaques: () => of({}),
   obterImagemHorizontal: () => of(null),
 };
 
@@ -82,5 +83,58 @@ describe('Home - Banner de destaques', () => {
     const semDesconto = fixture.componentInstance.heroGames.find((h) => h.title === 'Jogo Sem Desconto');
 
     expect(semDesconto?.badge).toBe('DESTAQUE');
+  });
+});
+
+describe('Home - textos dos destaques', () => {
+  it('busca o texto e as imagens de todos os destaques numa requisição só (sem uma por jogo)', async () => {
+    const obterDestaques = vi.fn(() =>
+      of({ 3: { descricao: '<b>Texto</b> curto do destaque', header: 'h.jpg', screenshot: 's.jpg' } }),
+    );
+    const obterJogo = vi.fn(() => EMPTY);
+    const { fixture } = await render(Home, {
+      providers: [
+        { provide: JogosApiService, useValue: { ...jogosApiFalso, obterDestaques, obterJogo } },
+        { provide: CarrinhoFacade, useValue: carrinhoFalso },
+      ],
+      schemas: [NO_ERRORS_SCHEMA],
+    });
+
+    expect(obterDestaques).toHaveBeenCalledTimes(1);
+    expect((obterDestaques.mock.calls[0] as unknown as [number[]])[0]).toEqual(expect.arrayContaining([1, 2, 3]));
+    expect(obterJogo).not.toHaveBeenCalled();
+    const destaque = fixture.componentInstance.heroGames.find((h) => h.title === 'Jogo Desconto Grande');
+    expect(destaque?.subtitle).toBe('Texto curto do destaque');
+  });
+});
+
+describe('Home - atualização da lista', () => {
+  it('não remonta a home (nem os carrosséis) quando a lista chega igual de novo', async () => {
+    const lista$ = new BehaviorSubject<JogoCard[]>(catalogo);
+    const { fixture } = await render(Home, {
+      providers: [
+        { provide: JogosApiService, useValue: { ...jogosApiFalso, listar: () => lista$ } },
+        { provide: CarrinhoFacade, useValue: carrinhoFalso },
+      ],
+      schemas: [NO_ERRORS_SCHEMA],
+    });
+    const montarHome = vi.spyOn(fixture.componentInstance as unknown as { montarHome: () => void }, 'montarHome');
+
+    // o catálogo chega igual de novo (ex.: ao voltar para a home)
+    lista$.next(catalogo.map((j) => ({ ...j })));
+    expect(montarHome).not.toHaveBeenCalled();
+
+    // o estoque mudou: aí sim remonta
+    lista$.next(catalogo.map((j) => (j.id === 1 ? { ...j, estoque: false } : j)));
+    expect(montarHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('assinaturaCatalogo muda com estoque e preço, e não com a ordem dos objetos', () => {
+    const base = assinaturaCatalogo(catalogo);
+    expect(assinaturaCatalogo(catalogo.map((j) => ({ ...j })))).toBe(base);
+    expect(assinaturaCatalogo(catalogo.map((j) => ({ ...j, estoque: false })))).not.toBe(base);
+    expect(
+      assinaturaCatalogo(catalogo.map((j) => ({ ...j, preco: j.preco && { ...j.preco, valor: 1 } }))),
+    ).not.toBe(base);
   });
 });

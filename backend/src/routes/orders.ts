@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { docIdPattern } from '../config/firestore-utils.js';
 import {
+  cancelOrderByUser,
   createOrder,
   createOrderSchema,
   getOrderForUser,
@@ -10,6 +11,7 @@ import {
   payOrderWithCard,
   reconcilePayment,
   refreshPendingPayment,
+  retryOrderEmailIfDue,
   simulateTestPayment,
 } from '../services/order.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
@@ -74,15 +76,26 @@ ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => 
       }
     }
 
+    let changed = false;
     if (paymentId) {
       const result = await reconcilePayment(paymentId, request.log.child({ userId }));
       if (result && result.orderId !== orderId) {
         request.log.warn('payment belongs to another order', { orderId, paymentId });
         throw new HttpError(409, 'Este pagamento não pertence ao pedido.', 'payment_order_mismatch');
       }
+      changed = true;
     }
 
-    response.json({ order: paymentId ? await getOrderForUser(userId, orderId) : order });
+    // Pago, com as chaves, mas o e-mail falhou: tenta de novo (com intervalo entre tentativas).
+    if ((order.status === 'paid' || order.status === 'completed') && !order.email_sent && !order.keys_pending) {
+      try {
+        changed = (await retryOrderEmailIfDue(orderId, request.log.child({ userId }))) || changed;
+      } catch (error) {
+        request.log.warn('order email retry failed', { orderId, error });
+      }
+    }
+
+    response.json({ order: changed ? await getOrderForUser(userId, orderId) : order });
   } catch (error) {
     next(
       error instanceof z.ZodError
@@ -115,6 +128,17 @@ ordersRouter.post('/orders/:id/simulate-payment', requireAuth, async (request, r
   try {
     const orderId = orderIdSchema.parse(request.params['id']);
     const order = await simulateTestPayment(getAuthenticatedUserId(request), orderId, request.log);
+    response.json({ order });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new HttpError(400, 'Pedido inválido.', 'invalid_order_id') : error);
+  }
+});
+
+/** O cliente desistiu (voltou no checkout): cancela o pedido e a cobrança do Pix/boleto. */
+ordersRouter.post('/orders/:id/cancel', requireAuth, async (request, response, next) => {
+  try {
+    const orderId = orderIdSchema.parse(request.params['id']);
+    const order = await cancelOrderByUser(getAuthenticatedUserId(request), orderId, request.log);
     response.json({ order });
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, 'Pedido inválido.', 'invalid_order_id') : error);

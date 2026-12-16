@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Transaction } from 'firebase-admin/firestore';
 import { env } from '../config/env.js';
 import { getDb } from '../config/firebase.js';
-import { nowIso } from '../config/firestore-utils.js';
+import { nowIso, runTransaction } from '../config/firestore-utils.js';
 import { logger, type Logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { STOREFRONT_APPIDS } from '../data/storefront-appids.js';
@@ -129,7 +129,7 @@ export async function prepareStockUpdate(transaction: Transaction): Promise<(del
 /** Atualiza o resumo fora de uma venda (chaves importadas ou apagadas). */
 export async function adjustStock(deltas: StockDelta[]): Promise<void> {
   if (deltas.length === 0) return;
-  await getDb().runTransaction(async (transaction) => {
+  await runTransaction(async (transaction) => {
     const apply = await prepareStockUpdate(transaction as Transaction);
     apply(deltas);
   });

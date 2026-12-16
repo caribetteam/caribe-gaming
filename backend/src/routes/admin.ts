@@ -3,7 +3,7 @@ import { AggregateField, FieldPath, type Query } from 'firebase-admin/firestore'
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { getAdminAuth, getDb } from '../config/firebase.js';
-import { docIdPattern, docsWithId, nowIso, withId } from '../config/firestore-utils.js';
+import { docIdPattern, docsWithId, nowIso, runTransaction, withId } from '../config/firestore-utils.js';
 import { recordAudit } from '../lib/audit.js';
 import { logger } from '../lib/logger.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
@@ -12,6 +12,7 @@ import { HttpError } from '../middleware/error-handler.js';
 import { invalidateCatalogOverrides } from '../services/catalog.js';
 import { invalidateProductsList } from './products.js';
 import {
+  cancelOrder,
   deliverOrderEmail,
   fulfillPendingOrders,
   getOrderDoc,
@@ -175,7 +176,7 @@ adminRouter.post('/admin/products', async (request, response, next) => {
     const now = nowIso();
     const data = { ...input, slug: input.slug ?? id, created_at: now, updated_at: now };
 
-    await db.runTransaction(async (transaction) => {
+    await runTransaction(async (transaction) => {
       const existing = await transaction.get(
         db.collection('products').where('steam_app_id', '==', input.steam_app_id).limit(1),
       );
@@ -211,7 +212,7 @@ adminRouter.patch('/admin/products/:id', async (request, response, next) => {
       throw new HttpError(400, 'Informe ao menos um campo para atualizar.', 'empty_product_update');
     }
     const ref = getDb().collection('products').doc(id);
-    const product = await getDb().runTransaction(async (transaction) => {
+    const product = await runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       if (!snapshot.exists) {
         throw new HttpError(404, 'Produto não encontrado.', 'product_not_found');
@@ -380,14 +381,8 @@ adminRouter.post('/admin/orders/:id/actions', async (request, response, next) =>
 
     switch (input.action) {
       case 'cancel': {
-        if (!['pending', 'payment_pending', 'failed'].includes(order.status)) {
-          throw new HttpError(409, 'Só pedidos não pagos podem ser cancelados.', 'order_not_cancellable');
-        }
-        await ref.update({ status: 'cancelled', cancel_reason: input.reason, updated_at: nowIso() });
-        await recordAudit(
-          { actor: adminId, action: 'order.cancelled', target_type: 'order', target_id: id, reason: input.reason, details: { from: order.status } },
-          log,
-        );
+        // Também cancela a cobrança no Mercado Pago (o Pix/boleto antigo deixa de valer).
+        await cancelOrder(id, { actor: adminId, reason: input.reason, allowFailed: true }, log);
         break;
       }
       case 'mark_paid': {

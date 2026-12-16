@@ -11,6 +11,7 @@ import { healthRouter } from './routes/health.js';
 import { ordersRouter } from './routes/orders.js';
 import { productsRouter } from './routes/products.js';
 import { stockRouter } from './routes/stock.js';
+import { storefrontRouter } from './routes/storefront.js';
 import { rawgRouter } from './routes/rawg.js';
 import { reviewsRouter } from './routes/reviews.js';
 import { steamRouter } from './routes/steam.js';
@@ -43,6 +44,7 @@ app.use(healthRouter);
 // Também em /api/health: o front (proxy /api) lê daqui o modo de pagamento.
 app.use('/api', healthRouter);
 app.use('/api', apiLimiter);
+app.use('/api', storefrontRouter);
 app.use('/api', steamRouter);
 app.use('/api', productsRouter);
 app.use('/api', stockRouter);
