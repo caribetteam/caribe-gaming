@@ -1,0 +1,4 @@
+{"time":"2026-12-15T14:25:50.483Z","level":"info","msg":"backend listening","port":3000,"mode":"local","firebase":true,"payments":"demo"}
+{"time":"2026-12-15T14:26:33.172Z","level":"info","msg":"backend listening","port":3000,"mode":"local","firebase":true,"payments":"demo"}
+{"time":"2026-12-15T14:28:04.987Z","level":"info","msg":"backend listening","port":3000,"mode":"local","firebase":true,"payments":"demo"}
+{"time":"2026-12-15T14:35:39.431Z","level":"info","msg":"backend listening","port":3000,"mode":"local","firebase":true,"payments":"mercadopago"}
