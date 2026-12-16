@@ -19,49 +19,72 @@ O projeto foi totalmente planejado e programado por:
 
 This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 22.1.3.
 
-## Development server
+## Arquitetura
 
-To start a local development server, run:
+| Parte | Onde | O que faz |
+| --- | --- | --- |
+| Site (Angular 22 + SSR) | `src/` | Telas, carrinho (Firestore `carrinhos/{uid}`), login (Firebase Auth). Chama o backend sempre por `/api`. |
+| Backend (Express) | `backend/` | Preços (Steam + regras do admin), pedidos, pagamento, entrega de chaves, e-mail, avaliações, favoritos, painel admin, logs e auditoria. Ver [backend/README.md](backend/README.md). |
+| Firebase | projeto `caribe-gaming-58e09` | Auth, Firestore e regras (`firestore.rules`). |
+
+O navegador **nunca** decide preço, status de pagamento ou chave: o backend calcula o total a
+partir da Steam (com as regras do painel), confirma o pagamento e só então libera as chaves.
+
+## Rodando localmente
+
+Precisa de Node 24.15+ (o Angular CLI recusa versões anteriores).
+
+Tudo de uma vez (backend na 3000 + site na 4200):
 
 ```bash
-npm.cmd start
+npm run dev
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
+Ou separado, em dois terminais:
 
-## Mercado Pago
+```bash
+# 1. backend (porta 3000) — veja backend/README.md para o .env
+cd backend
+npm install
+npm run dev
 
-O checkout usa o **Checkout Pro** do Mercado Pago. Essa opção oferece Pix, cartão e boleto em uma
-página hospedada pelo Mercado Pago, sem que dados de cartão entrem no Angular ou no servidor da loja.
-
-### Configuração local
-
-1. Crie uma aplicação em [Mercado Pago Developers](https://www.mercadopago.com.br/developers/panel).
-2. Copie o Access Token de teste. Ele nunca deve ser colocado em `src/` ou enviado ao navegador.
-3. Gere o build e inicie o servidor SSR com as variáveis abaixo no PowerShell:
-
-```powershell
-$env:MERCADOPAGO_ACCESS_TOKEN = "TEST-seu-token"
-$env:PUBLIC_APP_URL = "http://localhost:4200"
-$env:MERCADOPAGO_WEBHOOK_URL = "https://sua-url-publica/api/mercado-pago/webhook"
-npm.cmd run build
-npm.cmd run serve:ssr:caribe-gaming
+# 2. site (porta 4200), em outro terminal
+npm install
+npm start
 ```
 
-Em outro terminal, execute `npm.cmd start`. O proxy em `proxy.conf.json` encaminha `/api` para o
-servidor SSR em `http://localhost:4000`.
+`npm start` usa `proxy.conf.json`, que encaminha `/api` para `http://127.0.0.1:3000`.
+No SSR de produção (`npm run serve:ssr:caribe-gaming`) o próprio `src/server.ts` faz esse
+encaminhamento para `BACKEND_URL` (padrão `http://127.0.0.1:3000`). Na Vercel, `vercel.json`
+publica o site e o backend como dois serviços e manda `/api/*` para o backend.
 
-O botão do checkout cria uma preferência no servidor e redireciona para `init_point`. Ao voltar,
-o servidor consulta o `payment_id` na API do Mercado Pago antes de limpar o carrinho.
+Vitrine: os preços vêm de `/api/steam` (backend, com as regras do painel). Se o backend falhar,
+o site usa o plano B `/steam` e `/webapi`, rewrites que vão direto para a Steam (em `vercel.json`,
+`proxy.conf.json` e `src/server.ts`), para a home nunca ficar vazia. O valor cobrado é sempre
+recalculado pelo backend ao criar o pedido.
 
-### Produção
+Na Vercel, cadastre as variáveis do `backend/.env` no projeto (Settings → Environment Variables).
 
-Configure `PUBLIC_APP_URL` com o domínio HTTPS real e use o Access Token de produção somente no
-ambiente do servidor. O webhook já responde `200`, mas ainda é necessário persistir o pedido,
-validar a assinatura/notificação e liberar a chave do jogo apenas quando o status recebido for
-`approved`. Hoje o catálogo e o painel usam dados no cliente/mock; antes de vender de forma
-definitiva, mova preços e disponibilidade para uma fonte server-side e não confie nos valores
-enviados pelo navegador.
+## Pagamentos
+
+O backend decide o modo com `PAYMENTS_MODE`:
+
+- `demo` (padrão): o checkout mostra as telas simuladas de PIX, boleto e cartão. Ao "pagar", o
+  site chama `POST /api/orders/:id/demo-pay` e o backend marca o pedido como pago e libera as chaves.
+  Nada é cobrado. Cartão `4000 0000 0000 0002` simula recusa.
+- `mercadopago`: o pedido gera uma preferência do **Checkout Pro** e o cliente paga no site do
+  Mercado Pago (PIX, cartão ou boleto). Na volta (`/checkout?order=...&payment_id=...`) e pelo
+  webhook, o backend confere o pagamento na API do Mercado Pago antes de liberar as chaves.
+
+Depois de pago, as chaves aparecem na tela de confirmação, em **Meu perfil → Meus pedidos** e
+são enviadas por e-mail pelo backend.
+
+## Painel admin
+
+Rota `/admin`, liberada para quem tem `profiles/{uid}.role = "admin"` no Firestore (o backend
+confere o mesmo campo). Seções: resumo, pedidos (filtros, detalhe, histórico e ações com motivo),
+regras do catálogo (tirar de venda / preço próprio), estoque e importação de chaves, usuários
+(dar/tirar admin), moderação de avaliações e auditoria.
 
 ## Code scaffolding
 
@@ -79,21 +102,18 @@ ng generate --help
 
 ## Building
 
-To build the project run:
-
 ```bash
-ng build
+npm run build
 ```
 
 This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
 
 ## Running unit tests
 
-To execute unit tests with the [Vitest](https://vitest.dev/) test runner, use the following command:
+Front: `npm test` (roda `ng test`, com Vitest por baixo; exige Node 24.15+). Backend: `cd backend && npm test`.
 
-```bash
-ng test
-```
+Os providers comuns a todos os testes do front (Firebase falso, roteador e HTTP) ficam em
+`src/test-providers.ts`.
 
 ## Running end-to-end tests
 

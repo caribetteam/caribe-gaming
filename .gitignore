@@ -46,3 +46,11 @@ Thumbs.db
 # Segredos e variáveis de ambiente locais
 .env
 .env.*.local
+# Saídas locais (logs e exportação do repositório via exportar-repo.mjs)
+*.log
+resp.txt
+repo-parte-*.txt
+
+# Vercel CLI (vercel link)
+.vercel
+.env.local
