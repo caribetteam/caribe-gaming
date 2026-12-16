@@ -1,0 +1,182 @@
+[
+  {
+    "slug": "grand-theft-auto-v",
+    "name": "Grand Theft Auto V",
+    "steam_app_id": 271590,
+    "category": "mundo-aberto",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/271590/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "the-witcher-3-wild-hunt",
+    "name": "The Witcher 3: Wild Hunt",
+    "steam_app_id": 292030,
+    "category": "rpg",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/292030/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "the-sims-4",
+    "name": "The Sims 4",
+    "steam_app_id": 1222670,
+    "category": "simulacao",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1222670/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "god-of-war-4",
+    "name": "God of War",
+    "steam_app_id": 1593500,
+    "category": "acao",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1593500/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "marvels-spider-man-remastered",
+    "name": "Marvel's Spider-Man Remastered",
+    "steam_app_id": 1817070,
+    "category": "mundo-aberto",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1817070/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "call-of-duty-modern-warfare-ii-2022",
+    "name": "Call of Duty: Modern Warfare II",
+    "steam_app_id": 1938090,
+    "category": "acao",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1938090/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "a-plague-tale-innocence",
+    "name": "A Plague Tale: Innocence",
+    "steam_app_id": 752590,
+    "category": "aventura",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/752590/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "god-of-war-ragnarok",
+    "name": "God of War Ragnarök",
+    "steam_app_id": 2322010,
+    "category": "acao",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/2322010/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "hollow-knight",
+    "name": "Hollow Knight",
+    "steam_app_id": 367520,
+    "category": "acao",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/367520/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "red-dead-redemption-2",
+    "name": "Red Dead Redemption 2",
+    "steam_app_id": 1174180,
+    "category": "mundo-aberto",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1174180/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "assassins-creed-iv-black-flag",
+    "name": "Assassin’s Creed IV Black Flag",
+    "steam_app_id": 242050,
+    "category": "mundo-aberto",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/242050/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "yakuza-0",
+    "name": "Yakuza 0",
+    "steam_app_id": 638970,
+    "category": "mundo-aberto",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/638970/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "ea-sports-fc-24",
+    "name": "EA Sports FC 24",
+    "steam_app_id": 2195250,
+    "category": "simulacao",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/2195250/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "life-is-strange",
+    "name": "Life is Strange",
+    "steam_app_id": 319630,
+    "category": "aventura",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/319630/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "the-last-of-us-part-i",
+    "name": "The Last of Us Part I",
+    "steam_app_id": 1888930,
+    "category": "aventura",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1888930/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "f1-23",
+    "name": "F1 23",
+    "steam_app_id": 2108330,
+    "category": "simulacao",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/2108330/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "elden-ring",
+    "name": "Elden Ring",
+    "steam_app_id": 1245620,
+    "category": "rpg",
+    "platform": "PC / PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1245620/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "cyberpunk-2077",
+    "name": "Cyberpunk 2077",
+    "steam_app_id": 1091500,
+    "category": "rpg",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/1091500/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "marvel-rivals",
+    "name": "Marvel Rivals",
+    "steam_app_id": 2767030,
+    "category": "acao",
+    "platform": "PC",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/2767030/library_600x900.jpg",
+    "active": true
+  },
+  {
+    "slug": "the-last-of-us-part-ii-remastered",
+    "name": "The Last of Us Part II",
+    "steam_app_id": 2531310,
+    "category": "aventura",
+    "platform": "PS5",
+    "image_url": "https://cdn.cloudflare.steamstatic.com/steam/apps/2531310/library_600x900.jpg",
+    "active": true
+  }
+]

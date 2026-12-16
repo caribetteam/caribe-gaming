@@ -1,5 +1,10 @@
 # CARIBE GAMING — AI PROJECT CONTEXT
 
+> **Desatualizado.** Esta é uma foto do projeto feita em 2026-09-21 (branch `tayssafreire`).
+> Muita coisa mudou depois: a RAWG passou para o backend (a chave não fica mais no site),
+> o `server/mp-backend` foi removido e o build e os testes passam. O estado atual está em
+> [docs/technical-context.md](docs/technical-context.md).
+
 ## 0. Snapshot Metadata
 
 | Campo | Estado auditado |
@@ -208,7 +213,7 @@ Firebase Auth com e-mail/senha, Google popup, registro com `displayName`, logout
 
 ## 16. Supabase
 
-NÃO ENCONTRADO. Não há client, URL, migrations, RPC, Edge Functions, storage, realtime, policies ou seeds Supabase. Comentário em `src/server.ts` menciona uma futura migração de pedidos para Supabase, portanto: PLANEJADO — NÃO IMPLEMENTADO.
+NÃO ENCONTRADO. Não há client, URL, migrations, RPC, Edge Functions, storage, realtime, policies ou seeds Supabase. O Supabase foi removido do projeto em 2026-12-11; o backend usa firebase-admin.
 
 ## 17. Database
 
@@ -452,7 +457,7 @@ Os arquivos completos estão no repositório. Seus contratos são: RAWG GET de d
 
 ## 40. Documentation
 
-`README.md`, `docs/` e comentários em código existem. README descreve variáveis Mercado Pago e comandos, mas usa exemplo de `PUBLIC_APP_URL` em `localhost:4200`, enquanto o SSR default é 4000 e `src/server.ts` usa 4000; isso é divergência documental/configuracional. Comentários do servidor mencionam futura tabela Supabase, que é PLANEJADO — NÃO IMPLEMENTADO. Não foi encontrada documentação de schema, RLS ou API formal.
+`README.md`, `docs/` e comentários em código existem. README descreve variáveis Mercado Pago e comandos, mas usa exemplo de `PUBLIC_APP_URL` em `localhost:4200`, enquanto o SSR default é 4000 e `src/server.ts` usa 4000; isso é divergência documental/configuracional. Comentários do servidor mencionam futura coleção `orders` no Firestore, que é PLANEJADO — NÃO IMPLEMENTADO. Não foi encontrada documentação de schema, RLS ou API formal.
 
 ## 41. Deployment / Infrastructure
 

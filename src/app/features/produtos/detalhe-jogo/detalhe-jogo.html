@@ -131,10 +131,32 @@
           <div class="status-estoque-box" *ngIf="!emEstoque">
             <span class="icone-esgotado">🙁</span>
             <div class="texto-esgotado">
-              <strong>Produto Esgotado</strong>
-              <p>Não há chaves digitais disponíveis para esta região no momento.</p>
+              <strong>{{ semChave ? 'Sem estoque no momento' : 'Produto Esgotado' }}</strong>
+              <p *ngIf="semChave">Estamos sem chaves deste jogo agora. Avisamos por e-mail assim que chegar.</p>
+              <p *ngIf="!semChave">Este jogo não está disponível para venda no momento.</p>
             </div>
           </div>
+
+          <!-- O aviso vai para o e-mail da conta logada (ninguém cadastra o e-mail de outra pessoa). -->
+          <form class="aviso-estoque" *ngIf="!emEstoque && semChave && !avisoPedido && emailConta" (ngSubmit)="pedirAviso()">
+            <label for="email-aviso">Avise-me quando chegar</label>
+            <div class="aviso-linha">
+              <input id="email-aviso" name="emailAviso" type="email" [value]="emailConta" readonly />
+              <button type="submit" class="btn-avisar" [disabled]="enviandoAviso">
+                {{ enviandoAviso ? 'Enviando...' : '🔔 Avisar' }}
+              </button>
+            </div>
+            <small class="aviso-erro" *ngIf="erroAviso" role="alert">{{ erroAviso }}</small>
+          </form>
+
+          <p class="aviso-estoque" *ngIf="!emEstoque && semChave && !avisoPedido && !emailConta">
+            <a [routerLink]="['/login']" [queryParams]="{ returnUrl: urlAtual }">Entre na sua conta</a>
+            para ser avisado por e-mail quando o jogo chegar.
+          </p>
+
+          <p class="aviso-ok" *ngIf="!emEstoque && avisoPedido" role="status">
+            ✅ Pronto! Vamos mandar um e-mail para <strong>{{ emailAviso }}</strong> quando o jogo chegar.
+          </p>
 
           <div class="acoes-botoes" *ngIf="emEstoque">
             <button class="btn-adicionar" (click)="adicionarAoCarrinho()">
@@ -337,11 +359,16 @@
               </div>
               <div class="info-autor">
                 <strong>{{ c.autor }}</strong>
+                <span class="selo-exemplo" *ngIf="c.exemplo" title="Comentário de demonstração">exemplo</span>
+                <span class="selo-exemplo" *ngIf="c.minha">você</span>
                 <div class="estrelas-mini">{{ getEstrelasTexto(c.estrelas) }}</div>
               </div>
               <span class="data-comentario">{{ c.data }}</span>
             </div>
             <p class="texto-comentario">{{ c.texto }}</p>
+            <button type="button" class="btn-reacao" *ngIf="c.minha" (click)="removerMinhaAvaliacao(c)">
+              Remover minha avaliação
+            </button>
             <div class="reacoes-comentario">
               <span>Isso foi útil?</span>
               <button
@@ -427,22 +454,13 @@
             Sobre <strong>{{ jogo.nome }}</strong>
           </p>
 
-          <div class="campo-grupo">
-            <label for="av-nome">Seu GamerTag</label>
-            <input
-              id="av-nome"
-              name="nome"
-              type="text"
-              maxlength="24"
-              autocomplete="off"
-              [(ngModel)]="novoNome"
-              [class.invalido]="tentouEnviar && nomeInvalido"
-              placeholder="Ex: Geralt_BR"
-            />
-            <span class="campo-erro" *ngIf="tentouEnviar && nomeInvalido"
-              >Digite pelo menos 2 letras.</span
-            >
-          </div>
+          <p class="modal-jogo" *ngIf="estaLogado">
+            Publicando como <strong>{{ nomeAutor }}</strong>
+          </p>
+          <p class="campo-erro" *ngIf="!estaLogado">
+            Você precisa entrar na sua conta para avaliar.
+            <a href="" (click)="$event.preventDefault(); irParaLogin()">Fazer login</a>
+          </p>
 
           <div class="campo-grupo">
             <label>Sua nota</label>
@@ -482,9 +500,13 @@
             </div>
           </div>
 
+          <p class="campo-erro" *ngIf="erroAvaliacao" role="alert">{{ erroAvaliacao }}</p>
+
           <div class="modal-acoes">
             <button type="button" class="btn-cancelar" (click)="fecharModal()">Cancelar</button>
-            <button type="submit" class="btn-enviar">Publicar avaliação</button>
+            <button type="submit" class="btn-enviar" [disabled]="enviandoAvaliacao">
+              {{ enviandoAvaliacao ? 'Publicando...' : (estaLogado ? 'Publicar avaliação' : 'Entrar para avaliar') }}
+            </button>
           </div>
         </form>
       </div>

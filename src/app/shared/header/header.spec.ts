@@ -43,8 +43,8 @@ describe('Header - Barra de Pesquisa', () => {
     component.pesquisar();
 
     expect(
-      component.produtosFiltrados.some(
-        produto => produto.nome === 'Red Dead Redemption 2'
+      component.sugestoes.some(
+        (produto) => produto.nome === 'Red Dead Redemption 2'
       )
     ).toBe(true);
   });
@@ -63,8 +63,8 @@ describe('Header - Barra de Pesquisa', () => {
 
     fixture.detectChanges();
 
-    expect(
-      fixture.nativeElement.textContent
-    ).toContain('Red Dead Redemption 2');
+    // O trecho digitado vem destacado em outro elemento, então os espaços do texto variam
+    const texto = (fixture.nativeElement.textContent as string).replace(/\s+/g, ' ');
+    expect(texto).toContain('Red Dead Redemption 2');
   });
 });
