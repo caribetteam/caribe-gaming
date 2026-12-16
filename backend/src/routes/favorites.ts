@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../config/firebase.js';
-import { docIdPattern, loadProductSummaries, nowIso } from '../config/firestore-utils.js';
+import { docIdPattern, loadProductSummaries, nowIso, runTransaction } from '../config/firestore-utils.js';
 import { requireAuth, getAuthenticatedUserId } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 
@@ -55,7 +55,7 @@ favoritesRouter.post('/favorites', async (request, response, next) => {
 
     let item: FavoriteDoc;
     try {
-      item = await getDb().runTransaction(async (transaction) => {
+      item = await runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
         if (snapshot.exists) {
           return snapshot.data() as FavoriteDoc;

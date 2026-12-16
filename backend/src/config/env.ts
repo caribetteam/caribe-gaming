@@ -31,6 +31,13 @@ const envSchema = z.object({
     (value) => (value === '' ? undefined : value),
     z.string().email().optional(),
   ),
+  // Pagamento simulado (/demo-pay e o botão "simular" do Pix/boleto de teste): entrega chaves
+  // sem dinheiro de verdade. Padrão: ligado em desenvolvimento, DESLIGADO em produção
+  // (NODE_ENV=production ou Vercel). Para uma apresentação em produção, ligue explicitamente.
+  ALLOW_SIMULATED_PAYMENTS: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.enum(['true', 'false']).optional(),
+  ),
   // URL pública desta API, usada como notification_url do webhook (opcional em localhost).
   BACKEND_PUBLIC_URL: optionalUrl,
   // URL pública do site, para onde o Mercado Pago devolve o cliente.
@@ -71,6 +78,8 @@ if (missing.length > 0) {
   throw new Error(`Missing required configuration: ${missing.join(', ')}`);
 }
 
+const isProduction = process.env['NODE_ENV'] === 'production' || Boolean(process.env['VERCEL']);
+
 export const env = {
   appMode: values.APP_MODE,
   port: values.PORT,
@@ -85,6 +94,10 @@ export const env = {
   // .env files usually store the PEM key with escaped newlines.
   firebasePrivateKey: values.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
   paymentsMode: values.PAYMENTS_MODE,
+  /** Pode confirmar pagamento sem dinheiro (demo-pay / simular Pix e boleto de teste)? */
+  simulatedPayments: values.ALLOW_SIMULATED_PAYMENTS
+    ? values.ALLOW_SIMULATED_PAYMENTS === 'true'
+    : !isProduction,
   mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
   mercadoPagoAccessToken: values.MERCADOPAGO_ACCESS_TOKEN,
   mercadoPagoPublicKey: values.MERCADOPAGO_PUBLIC_KEY,

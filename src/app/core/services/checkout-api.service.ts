@@ -1,8 +1,9 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Observable, map, of, switchMap, take } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { ItemCarrinho } from '../models/item-carrinho';
+import { LojaService } from './loja.service';
 
 export type MetodoPagamento = 'pix' | 'cartao' | 'boleto';
 export type ModoPagamento = 'demo' | 'mercadopago';
@@ -53,6 +54,8 @@ export interface ConfigPagamento {
   modo: ModoPagamento;
   /** Public Key do Mercado Pago, para o formulário de cartão. */
   publicKey: string | null;
+  /** O backend aceita "simular pagamento"? (desligado em produção) */
+  simulacao: boolean;
 }
 
 export interface Pedido {
@@ -95,6 +98,7 @@ export function mensagemDeErro(erro: unknown, padrao = 'Algo deu errado. Tente n
 export class CheckoutApiService {
   private readonly http = inject(HttpClient);
   private readonly baseUrl = `${environment.backendUrl}/api/orders`;
+  private readonly loja = inject(LojaService);
 
   criarPedido(
     itens: ItemCarrinho[],
@@ -146,16 +150,42 @@ export class CheckoutApiService {
       .pipe(map((resposta) => resposta.order));
   }
 
-  /** Como o backend cobra: 'demo' (pagamento simulado) ou 'mercadopago' (Checkout Transparente). */
-  configPagamento(): Observable<ConfigPagamento> {
+  /** Desistiu do pagamento: cancela o pedido (e o Pix/boleto dele no Mercado Pago). */
+  cancelarPedido(id: string): Observable<Pedido> {
     return this.http
-      .get<{ payments?: string; mercadoPagoPublicKey?: string | null }>(`${environment.backendUrl}/api/health`)
-      .pipe(
-        map((resposta) => ({
-          modo: resposta.payments === 'mercadopago' ? 'mercadopago' : 'demo',
-          publicKey: resposta.mercadoPagoPublicKey ?? null,
-        })),
-      );
+      .post<{ order: Pedido }>(`${this.baseUrl}/${encodeURIComponent(id)}/cancel`, {})
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /**
+   * Como o backend cobra: 'demo' (pagamento simulado) ou 'mercadopago' (Checkout Transparente).
+   * Vem no catálogo, que a loja já carregou (sem requisição extra); /api/health só se ele falhar.
+   */
+  configPagamento(): Observable<ConfigPagamento> {
+    return this.loja.catalogo().pipe(
+      take(1),
+      switchMap((catalogo) => {
+        if (catalogo) {
+          const p = catalogo.payments;
+          return of<ConfigPagamento>({
+            modo: p.mode === 'mercadopago' ? 'mercadopago' : 'demo',
+            publicKey: p.mercado_pago_public_key ?? null,
+            simulacao: p.simulated === true,
+          });
+        }
+        return this.http
+          .get<{ payments?: string; mercadoPagoPublicKey?: string | null; simulatedPayments?: boolean }>(
+            `${environment.backendUrl}/api/health`,
+          )
+          .pipe(
+            map((resposta): ConfigPagamento => ({
+              modo: resposta.payments === 'mercadopago' ? 'mercadopago' : 'demo',
+              publicKey: resposta.mercadoPagoPublicKey ?? null,
+              simulacao: resposta.simulatedPayments === true,
+            })),
+          );
+      }),
+    );
   }
 
   modoPagamento(): Observable<ModoPagamento> {

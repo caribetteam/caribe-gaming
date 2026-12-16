@@ -35,6 +35,17 @@ export const orderCreationLimiter = rateLimit({
   handler: limitError('Muitos pedidos em pouco tempo. Aguarde alguns minutos.'),
 });
 
+/** "Avise-me quando chegar": evita encher a fila de avisos (e de e-mails). */
+export const stockAlertLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  skip: () => isTest,
+  keyGenerator: byUserOrIp,
+  handler: limitError('Muitos pedidos de aviso em pouco tempo. Aguarde alguns minutos.'),
+});
+
 /** Avaliações: evita spam. */
 export const reviewLimiter = rateLimit({
   windowMs: 10 * 60_000,

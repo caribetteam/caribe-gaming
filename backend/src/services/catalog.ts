@@ -21,6 +21,8 @@ export interface CatalogOverride {
   priceCentsOverride: number | null;
   name: string | null;
   imageUrl: string | null;
+  platform: string | null;
+  category: string | null;
 }
 
 const log = logger.child({ module: 'catalog' });
@@ -51,6 +53,8 @@ export function catalogOverrides(): Promise<Map<number, CatalogOverride>> {
             typeof data['price_cents_override'] === 'number' ? data['price_cents_override'] : null,
           name: typeof data['name'] === 'string' ? data['name'] : null,
           imageUrl: typeof data['image_url'] === 'string' ? data['image_url'] : null,
+          platform: typeof data['platform'] === 'string' ? data['platform'] : null,
+          category: typeof data['category'] === 'string' ? data['category'] : null,
         });
       }
       return map;

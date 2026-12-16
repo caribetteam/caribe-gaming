@@ -182,7 +182,20 @@ export class FakeFirestore {
     };
   }
 
-  async runTransaction<T>(fn: (transaction: unknown) => Promise<T>): Promise<T> {
+  /**
+   * Transações rodam uma de cada vez, como no Firestore de verdade (que é serializável:
+   * transações concorrentes no mesmo documento são repetidas). Assim os testes de
+   * concorrência (ex.: dois pagamentos ao mesmo tempo) refletem o comportamento real.
+   */
+  private transactionQueue: Promise<unknown> = Promise.resolve();
+
+  runTransaction<T>(fn: (transaction: unknown) => Promise<T>): Promise<T> {
+    const run = this.transactionQueue.then(() => this.runTransactionNow(fn));
+    this.transactionQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runTransactionNow<T>(fn: (transaction: unknown) => Promise<T>): Promise<T> {
     const writes: (() => Promise<void>)[] = [];
     const transaction = {
       get: (target: FakeDocRef | FakeQuery) => target.get(),

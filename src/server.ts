@@ -48,13 +48,20 @@ app.use('/api', async (req, res) => {
   }
 });
 
-// Plano B da vitrine (mesmos rewrites do vercel.json): só GET, direto na Steam.
-const STEAM_RESERVA: Record<string, string> = {
-  '/steam': 'https://store.steampowered.com',
-  '/webapi': 'https://api.steampowered.com',
-};
-for (const [prefixo, destino] of Object.entries(STEAM_RESERVA)) {
-  app.get(`${prefixo}/{*caminho}`, async (req, res) => {
+// Plano B da vitrine (mesmos rewrites do vercel.json): só GET, direto na Steam, e só nas três
+// consultas que o site faz (jogos-api.service.ts). Qualquer outro caminho não é repassado,
+// para o site não virar um proxy aberto da Steam.
+const STEAM_RESERVA: { rota: string; prefixo: string; destino: string }[] = [
+  { rota: '/steam/api/appdetails', prefixo: '/steam', destino: 'https://store.steampowered.com' },
+  { rota: '/steam/appreviews/:appid', prefixo: '/steam', destino: 'https://store.steampowered.com' },
+  { rota: '/webapi/IStoreBrowseService/GetItems/v1', prefixo: '/webapi', destino: 'https://api.steampowered.com' },
+];
+for (const { rota, prefixo, destino } of STEAM_RESERVA) {
+  app.get(rota, async (req, res) => {
+    if (req.params['appid'] !== undefined && !/^\d{1,10}$/.test(String(req.params['appid']))) {
+      res.status(400).json({ error: { code: 'invalid_steam_query', message: 'Consulta inválida.' } });
+      return;
+    }
     try {
       const upstream = await fetch(`${destino}${req.originalUrl.slice(prefixo.length)}`, {
         signal: AbortSignal.timeout(10_000),

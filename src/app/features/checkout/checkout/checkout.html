@@ -130,15 +130,17 @@
               <button type="button" class="btn-secundario" (click)="voltarParaDados()">
                 ← Trocar forma de pagamento
               </button>
-              <button
-                type="button"
-                class="btn-simular"
-                [class.destaque]="dadosMp()"
-                [disabled]="processandoPagamento()"
-                (click)="simularPagamentoAgora()"
-              >
-                {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento agora' }}
-              </button>
+              @if (!dadosMp() || simulacaoPermitida()) {
+                <button
+                  type="button"
+                  class="btn-simular"
+                  [class.destaque]="dadosMp()"
+                  [disabled]="processandoPagamento()"
+                  (click)="simularPagamentoAgora()"
+                >
+                  {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento agora' }}
+                </button>
+              }
             </div>
 
             @if (erroPagamento()) {
@@ -146,10 +148,12 @@
             }
 
             <p class="aviso-simulacao">
-              @if (dadosMp()) {
+              @if (dadosMp() && simulacaoPermitida()) {
                 Ambiente de teste do Mercado Pago: este Pix foi gerado pelo Mercado Pago, mas numa
                 conta de teste, e não pode ser pago por um banco. Use
                 <strong>Simular pagamento</strong> para confirmar.
+              } @else if (dadosMp()) {
+                Assim que o Mercado Pago confirmar o pagamento, as chaves aparecem aqui e chegam por e-mail.
               } @else {
                 Ambiente de demonstração: nenhum valor é cobrado de verdade.
               }
@@ -242,15 +246,17 @@
               >
                 ← Trocar forma de pagamento
               </button>
-              <button
-                type="button"
-                class="btn-simular"
-                [class.destaque]="dadosMp()"
-                [disabled]="processandoPagamento()"
-                (click)="simularPagamentoBoleto()"
-              >
-                {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento do boleto' }}
-              </button>
+              @if (!dadosMp() || simulacaoPermitida()) {
+                <button
+                  type="button"
+                  class="btn-simular"
+                  [class.destaque]="dadosMp()"
+                  [disabled]="processandoPagamento()"
+                  (click)="simularPagamentoBoleto()"
+                >
+                  {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento do boleto' }}
+                </button>
+              }
             </div>
 
             @if (erroPagamento()) {
@@ -258,10 +264,12 @@
             }
 
             <p class="aviso-simulacao">
-              @if (dadosMp()) {
+              @if (dadosMp() && simulacaoPermitida()) {
                 Ambiente de teste do Mercado Pago: este boleto foi gerado pelo Mercado Pago, mas numa
                 conta de teste, e não pode ser pago. Use <strong>Simular pagamento</strong> para
                 confirmar.
+              } @else if (dadosMp()) {
+                Assim que o Mercado Pago confirmar o pagamento, as chaves aparecem aqui e chegam por e-mail.
               } @else {
                 Ambiente de demonstração: este boleto não é válido e nenhum valor é cobrado.
               }

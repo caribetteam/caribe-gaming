@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { getAdminAuth, getDb } from '../config/firebase.js';
-import { nowIso } from '../config/firestore-utils.js';
+import { nowIso, runTransaction } from '../config/firestore-utils.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { reviewLimiter } from '../middleware/rate-limit.js';
@@ -69,7 +69,7 @@ reviewsRouter.put('/games/:appid/reviews/mine', requireAuth, reviewLimiter, asyn
 
     const ref = getDb().collection('reviews').doc(`${appid}_${userId}`);
     const now = nowIso();
-    const review = await getDb().runTransaction(async (transaction) => {
+    const review = await runTransaction(async (transaction) => {
       const existing = await transaction.get(ref);
       const data: ReviewDoc = {
         appid,

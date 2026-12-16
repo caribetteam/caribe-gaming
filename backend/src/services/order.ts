@@ -3,7 +3,7 @@ import type { QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { getDb } from '../config/firebase.js';
-import { docIdPattern, nowIso } from '../config/firestore-utils.js';
+import { docIdPattern, nowIso, runTransaction } from '../config/firestore-utils.js';
 import { recordAudit } from '../lib/audit.js';
 import { logger, type Logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
@@ -101,6 +101,11 @@ export interface OrderDoc {
   keys_pending_products?: string[];
   email_sent_at?: string;
   email_error?: string | null;
+  /** Última tentativa de enviar o e-mail das chaves (para reenviar sozinho, com intervalo). */
+  email_last_attempt_at?: string;
+  email_attempts?: number;
+  /** Cobrança no cartão em andamento: impede duas cobranças ao mesmo tempo para o pedido. */
+  card_payment_started_at?: string | null;
   cancel_reason?: string;
   created_at: string;
   updated_at: string;
@@ -221,6 +226,11 @@ export async function createOrder(
 
   const totalCents = items.reduce((sum, item) => sum + item.unit_price_cents * item.quantity, 0);
   const paymentMode: PaymentMode = totalCents === 0 ? 'free' : env.paymentsMode;
+  // Modo demo sem simulação permitida: o pedido nunca poderia ser pago, então nem é criado.
+  if (paymentMode === 'demo' && !env.simulatedPayments) {
+    orderLog.warn('order rejected: demo payments without simulation allowed');
+    throw new HttpError(503, 'Pagamentos não estão configurados neste ambiente.', 'payments_unavailable');
+  }
 
   const now = nowIso();
   const order: OrderDoc = {
@@ -326,10 +336,9 @@ export async function markOrderPaid(
   options: { actor: string; reason?: string; paymentId?: string },
   log: Logger = logger,
 ): Promise<OrderStatus> {
-  const db = getDb();
   const ref = ordersCollection().doc(orderId);
 
-  const result = await db.runTransaction(async (transaction) => {
+  const result = await runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) {
       throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
@@ -376,11 +385,14 @@ export async function fulfillOrder(orderId: string, log: Logger = logger): Promi
   const ref = ordersCollection().doc(orderId);
   const fulfillLog = log.child({ orderId });
 
-  const assigned = await db.runTransaction(async (transaction) => {
+  const assigned = await runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
     const order = snapshot.data() as OrderDoc | undefined;
-    if (!order || !PAID_STATUSES.includes(order.status) || order.keys_assigned_at) {
+    if (!order || !PAID_STATUSES.includes(order.status)) {
       return null;
+    }
+    if (order.keys_assigned_at) {
+      return { alreadyDelivered: true as const };
     }
 
     // Leituras primeiro (regra das transações do Firestore), depois as escritas.
@@ -428,10 +440,15 @@ export async function fulfillOrder(orderId: string, log: Logger = logger): Promi
       ...(complete ? { keys_assigned_at: now } : {}),
       updated_at: now,
     });
-    return { order: { ...order, items }, complete, pendingProducts };
+    return { alreadyDelivered: false as const, order: { ...order, items }, complete, pendingProducts };
   });
 
   if (!assigned) return;
+  if (assigned.alreadyDelivered) {
+    // Chaves já entregues: se o e-mail falhou antes, tenta de novo (com intervalo).
+    await retryOrderEmailIfDue(orderId, fulfillLog);
+    return;
+  }
   invalidateStock();
 
   if (!assigned.complete) {
@@ -456,16 +473,53 @@ export async function fulfillPendingOrders(productId: string, log: Logger = logg
   return completed;
 }
 
+/** Intervalo mínimo entre reenvios automáticos do e-mail das chaves. */
+export const EMAIL_RETRY_INTERVAL_MS = 10 * 60_000;
+/** Depois disso, só o admin reenvia (botão "reenviar e-mail"). */
+export const EMAIL_MAX_AUTO_ATTEMPTS = 5;
+
+/**
+ * Pedido pago, com todas as chaves, mas o e-mail não saiu: reenvia, no máximo uma vez a cada
+ * EMAIL_RETRY_INTERVAL_MS e até EMAIL_MAX_AUTO_ATTEMPTS tentativas. A tentativa é reservada numa
+ * transação, para duas requisições ao mesmo tempo não mandarem o e-mail duas vezes.
+ */
+export async function retryOrderEmailIfDue(orderId: string, log: Logger = logger): Promise<boolean> {
+  const ref = ordersCollection().doc(orderId);
+  const claimed = await runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const order = snapshot.data() as OrderDoc | undefined;
+    if (!order || !PAID_STATUSES.includes(order.status) || !order.keys_assigned_at || order.email_sent_at) {
+      return null;
+    }
+    const attempts = order.email_attempts ?? 0;
+    const last = Date.parse(order.email_last_attempt_at ?? '');
+    if (attempts >= EMAIL_MAX_AUTO_ATTEMPTS || (Number.isFinite(last) && Date.now() - last < EMAIL_RETRY_INTERVAL_MS)) {
+      return null;
+    }
+    const now = nowIso();
+    transaction.update(ref, { email_last_attempt_at: now, email_attempts: attempts + 1 });
+    return { ...order, email_last_attempt_at: now, email_attempts: attempts + 1 };
+  });
+  if (!claimed) return false;
+  log.info('retrying order email', { orderId, attempt: claimed.email_attempts });
+  return deliverOrderEmail(orderId, claimed, log, { countAttempt: false });
+}
+
 /** Envia (ou reenvia) o e-mail com as chaves e registra o resultado no pedido. */
 export async function deliverOrderEmail(
   orderId: string,
   order: OrderDoc,
   log: Logger = logger,
+  options: { countAttempt?: boolean } = {},
 ): Promise<boolean> {
   const ref = ordersCollection().doc(orderId);
+  const attempt =
+    options.countAttempt === false
+      ? {}
+      : { email_last_attempt_at: nowIso(), email_attempts: (order.email_attempts ?? 0) + 1 };
   if (!isEmailConfigured()) {
     log.warn('order email skipped: EMAILJS_* not configured', { orderId });
-    await ref.update({ email_error: 'Envio de e-mail não configurado.' }).catch(() => undefined);
+    await ref.update({ ...attempt, email_error: 'Envio de e-mail não configurado.' }).catch(() => undefined);
     return false;
   }
   try {
@@ -478,13 +532,20 @@ export async function deliverOrderEmail(
       },
       log,
     );
-    await ref.update({ email_sent_at: nowIso(), email_error: null });
+    await ref.update({ ...attempt, email_sent_at: nowIso(), email_error: null });
     return true;
   } catch (error) {
     await ref
-      .update({ email_error: error instanceof Error ? error.message : 'Falha no envio.' })
+      .update({ ...attempt, email_error: error instanceof Error ? error.message : 'Falha no envio.' })
       .catch(() => undefined);
     return false;
+  }
+}
+
+/** Simular pagamento entrega chaves sem dinheiro: só onde ALLOW_SIMULATED_PAYMENTS permite. */
+function assertSimulationAllowed(): void {
+  if (!env.simulatedPayments) {
+    throw new HttpError(403, 'Pagamento simulado desativado neste ambiente.', 'simulated_payments_disabled');
   }
 }
 
@@ -493,6 +554,7 @@ export async function payOrderDemo(userId: string, orderId: string, log: Logger 
   if (env.paymentsMode !== 'demo') {
     throw new HttpError(403, 'Pagamento simulado desativado neste ambiente.', 'demo_payments_disabled');
   }
+  assertSimulationAllowed();
   const snapshot = await ordersCollection().doc(orderId).get();
   const order = snapshot.data() as OrderDoc | undefined;
   if (!snapshot.exists || !order || order.user_id !== userId) {
@@ -537,10 +599,9 @@ async function applyPayment(payment: MercadoPagoPayment, log: Logger): Promise<R
     return null;
   }
 
-  const db = getDb();
   const orderRef = ordersCollection().doc(orderId);
 
-  const result = await db.runTransaction(async (transaction) => {
+  const result = await runTransaction(async (transaction) => {
     const snapshot = await transaction.get(orderRef);
     if (!snapshot.exists) {
       return { kind: 'not_found' as const };
@@ -617,7 +678,7 @@ async function applyMpOrder(mpOrder: MercadoPagoOrder, log: Logger): Promise<Rec
   }
 
   const orderRef = ordersCollection().doc(orderId);
-  const result = await getDb().runTransaction(async (transaction) => {
+  const result = await runTransaction(async (transaction) => {
     const snapshot = await transaction.get(orderRef);
     if (!snapshot.exists) {
       return { kind: 'not_found' as const };
@@ -703,43 +764,152 @@ export async function payOrderWithCard(
   card: CardPaymentInput,
   log: Logger = logger,
 ): Promise<OrderView> {
+  const ref = ordersCollection().doc(orderId);
+
+  // Reserva o pedido para esta cobrança (transação): duas chamadas ao mesmo tempo (clique
+  // duplo, duas abas, nova tentativa) não podem cobrar o cartão duas vezes.
+  const claim = await runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const order = snapshot.data() as OrderDoc | undefined;
+    if (!order || order.user_id !== userId) {
+      throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+    }
+    if (PAID_STATUSES.includes(order.status)) {
+      return { alreadyPaid: true as const, order };
+    }
+    if (order.payment_mode !== 'mercadopago' || order.payment_method !== 'cartao') {
+      throw new HttpError(409, 'Este pedido não é pago com cartão.', 'order_not_card');
+    }
+    if (order.status !== 'payment_pending') {
+      throw new HttpError(409, 'Este pedido não pode mais ser pago.', 'order_not_payable');
+    }
+    if (isCardPaymentInProgress(order)) {
+      throw new HttpError(
+        409,
+        'Já existe um pagamento com cartão em andamento para este pedido. Aguarde alguns segundos.',
+        'card_payment_in_progress',
+      );
+    }
+    const now = nowIso();
+    transaction.update(ref, { card_payment_started_at: now, updated_at: now });
+    return { alreadyPaid: false as const, order };
+  });
+  if (claim.alreadyPaid) {
+    return toOrderView(orderId, claim.order);
+  }
+  const { order } = claim;
+  const cardLog = log.child({ orderId, userId });
+
+  try {
+    // O estoque pode ter acabado desde que o pedido foi criado: não cobra sem chave.
+    await assertInStock(order.items);
+
+    const mpOrder = await new MercadoPagoService().createOrder({
+      orderId,
+      totalCents: order.total_cents,
+      paymentMethod: 'cartao',
+      card,
+    });
+    const payment = orderPayment(mpOrder);
+
+    if (mapMpOrderStatus(mpOrder.status) === 'failed') {
+      // Recusado: registra o motivo, mas deixa o pedido pendente para tentar outro cartão.
+      await ref.update({ mp_payment_status: payment?.status_detail ?? mpOrder.status, updated_at: nowIso() });
+      cardLog.warn('card payment rejected', { mpOrderId: mpOrder.id, statusDetail: payment?.status_detail });
+      throw new HttpError(402, cardRejectionMessage(payment?.status_detail), 'card_rejected');
+    }
+
+    await applyMpOrder(mpOrder, cardLog);
+  } finally {
+    await ref.update({ card_payment_started_at: null }).catch(() => undefined);
+  }
+  return (await getOrderView(orderId))!;
+}
+
+/** Quanto tempo uma cobrança no cartão segura o pedido (bem mais que o timeout de 20 s do Mercado Pago). */
+export const CARD_PAYMENT_LOCK_MS = 90_000;
+
+function isCardPaymentInProgress(order: OrderDoc): boolean {
+  const started = Date.parse(order.card_payment_started_at ?? '');
+  return Number.isFinite(started) && Date.now() - started < CARD_PAYMENT_LOCK_MS;
+}
+
+// ---------------------------------------------------------------------------
+// Cancelamento
+// ---------------------------------------------------------------------------
+
+/**
+ * Cancela um pedido não pago, pelo cliente ("voltar" no checkout) ou pelo admin.
+ * Também cancela a cobrança no Mercado Pago, para o QR code / boleto antigo deixar de valer.
+ * Se o Mercado Pago disser que já foi pago, o pedido segue como pago e nada é cancelado.
+ */
+export async function cancelOrder(
+  orderId: string,
+  options: { actor: string; reason: string; userId?: string; allowFailed?: boolean },
+  log: Logger = logger,
+): Promise<OrderDoc> {
+  const cancelLog = log.child({ orderId, actor: options.actor });
   const order = await getOrderDoc(orderId);
-  if (!order || order.user_id !== userId) {
+  if (!order || (options.userId && order.user_id !== options.userId)) {
     throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
   }
-  if (PAID_STATUSES.includes(order.status)) {
-    return toOrderView(orderId, order);
+  if (order.status === 'cancelled' && options.userId) {
+    return order; // o cliente repetiu o pedido de cancelamento
   }
-  if (order.payment_mode !== 'mercadopago' || order.payment_method !== 'cartao') {
-    throw new HttpError(409, 'Este pedido não é pago com cartão.', 'order_not_card');
-  }
-  if (order.status !== 'payment_pending') {
-    throw new HttpError(409, 'Este pedido não pode mais ser pago.', 'order_not_payable');
+  const cancellable: OrderStatus[] = ['pending', 'payment_pending', ...(options.allowFailed ? ['failed' as const] : [])];
+  assertCancellable(order, cancellable);
+
+  if (order.mp_order_id && order.status === 'payment_pending' && env.paymentsMode === 'mercadopago') {
+    const mercadoPago = new MercadoPagoService();
+    try {
+      await mercadoPago.cancelOrder(order.mp_order_id);
+      cancelLog.info('mercadopago order cancelled', { mpOrderId: order.mp_order_id });
+    } catch (error) {
+      // Pode ter sido pago agora mesmo: confere antes de cancelar aqui.
+      cancelLog.warn('mercadopago order cancel failed', { mpOrderId: order.mp_order_id, error });
+      await reconcileMpOrder(order.mp_order_id, cancelLog).catch(() => null);
+    }
   }
 
-  // O estoque pode ter acabado desde que o pedido foi criado: não cobra sem chave.
-  await assertInStock(order.items);
-
-  const cardLog = log.child({ orderId, userId });
-  const mpOrder = await new MercadoPagoService().createOrder({
-    orderId,
-    totalCents: order.total_cents,
-    paymentMethod: 'cartao',
-    card,
+  const ref = ordersCollection().doc(orderId);
+  const result = await runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const current = snapshot.data() as OrderDoc;
+    assertCancellable(current, cancellable);
+    transaction.update(ref, { status: 'cancelled', cancel_reason: options.reason, updated_at: nowIso() });
+    return { from: current.status };
   });
-  const payment = orderPayment(mpOrder);
 
-  if (mapMpOrderStatus(mpOrder.status) === 'failed') {
-    // Recusado: registra o motivo, mas deixa o pedido pendente para tentar outro cartão.
-    await ordersCollection()
-      .doc(orderId)
-      .update({ mp_payment_status: payment?.status_detail ?? mpOrder.status, updated_at: nowIso() });
-    cardLog.warn('card payment rejected', { mpOrderId: mpOrder.id, statusDetail: payment?.status_detail });
-    throw new HttpError(402, cardRejectionMessage(payment?.status_detail), 'card_rejected');
+  await recordAudit(
+    {
+      actor: options.actor,
+      action: 'order.cancelled',
+      target_type: 'order',
+      target_id: orderId,
+      reason: options.reason,
+      details: { from: result.from },
+    },
+    cancelLog,
+  );
+  return (await getOrderDoc(orderId))!;
+}
+
+function assertCancellable(order: OrderDoc, cancellable: OrderStatus[]): void {
+  if (PAID_STATUSES.includes(order.status)) {
+    throw new HttpError(409, 'O pagamento deste pedido já foi confirmado.', 'order_already_paid');
   }
+  if (!cancellable.includes(order.status)) {
+    throw new HttpError(409, 'Só pedidos não pagos podem ser cancelados.', 'order_not_cancellable');
+  }
+  if (isCardPaymentInProgress(order)) {
+    throw new HttpError(409, 'Há um pagamento com cartão em andamento para este pedido.', 'card_payment_in_progress');
+  }
+}
 
-  await applyMpOrder(mpOrder, cardLog);
-  return (await getOrderView(orderId))!;
+/** Cliente desistiu (voltou no checkout): cancela o próprio pedido não pago. */
+export async function cancelOrderByUser(userId: string, orderId: string, log: Logger = logger): Promise<OrderView> {
+  const order = await cancelOrder(orderId, { actor: userId, userId, reason: 'Cancelado pelo cliente no checkout' }, log);
+  return toOrderView(orderId, order);
 }
 
 /**
@@ -750,6 +920,7 @@ export async function simulateTestPayment(userId: string, orderId: string, log: 
   if (env.paymentsMode !== 'mercadopago') {
     throw new HttpError(409, 'Pagamentos estão em modo demo.', 'simulation_unavailable');
   }
+  assertSimulationAllowed();
   const order = await getOrderDoc(orderId);
   if (!order || order.user_id !== userId) {
     throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');

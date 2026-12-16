@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, HostListener, inject, ChangeDetectorRef, PLATFORM_ID } from '@angular/core';
 import { CommonModule, Location, DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { take } from 'rxjs';
 import { JogosApiService } from '../../../core/services/jogos-api.service';
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
@@ -18,7 +18,7 @@ import { appidDoSlug, slugDoAppid } from '../../../core/utils/slug';
 @Component({
   selector: 'app-detalhe-jogo',
   standalone: true,
-  imports: [CommonModule, FormsModule, LoaderBarco],
+  imports: [CommonModule, FormsModule, LoaderBarco, RouterLink],
   templateUrl: './detalhe-jogo.html',
   styleUrls: ['./detalhe-jogo.css']
 })
@@ -42,6 +42,7 @@ export class DetalheJogo implements OnInit, OnDestroy {
   emEstoque: boolean = true;
   /** Esgotado por falta de chave (e não por estar fora de venda): mostra o "Avise-me". */
   semChave = false;
+  /** E-mail que recebeu o aviso (o da conta logada). */
   emailAviso = '';
   enviandoAviso = false;
   avisoPedido = false;
@@ -163,7 +164,6 @@ export class DetalheJogo implements OnInit, OnDestroy {
         this.semChave = d.semChave === true;
         this.avisoPedido = false;
         this.erroAviso = null;
-        this.emailAviso = this.authFacade.usuarioAtual()?.email ?? '';
         this.desconto = d.preco?.desconto ?? 0;
         this.precoFormatado = d.gratis ? 'Grátis' : (d.preco?.atual ?? 'Indisponível');
         this.precoOriginalFormatado = d.preco?.original ?? '';
@@ -461,19 +461,25 @@ export class DetalheJogo implements OnInit, OnDestroy {
 
   selecionarIndice(i: number): void { this.indiceAtivo = i; }
 
+  /** E-mail da conta logada: é para ele que o aviso vai (null = precisa entrar). */
+  get emailConta(): string | null {
+    return this.authFacade.usuarioAtual()?.email ?? null;
+  }
+
+  /** Para voltar a esta página depois do login. */
+  get urlAtual(): string {
+    return this.router.url;
+  }
+
   /** "Avise-me quando chegar": o e-mail sai quando o admin importar chaves deste jogo. */
   pedirAviso(): void {
-    if (!this.jogo || this.enviandoAviso) return;
-    const email = this.emailAviso.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      this.erroAviso = 'Informe um e-mail válido.';
-      return;
-    }
+    if (!this.jogo || this.enviandoAviso || !this.emailConta) return;
     this.enviandoAviso = true;
     this.erroAviso = null;
-    this.estoqueService.pedirAviso(Number(this.jogo.id), email).subscribe({
-      next: () => {
+    this.estoqueService.pedirAviso(Number(this.jogo.id)).subscribe({
+      next: (email) => {
         this.enviandoAviso = false;
+        this.emailAviso = email ?? this.emailConta ?? '';
         this.avisoPedido = true;
         this.cdr.markForCheck();
       },

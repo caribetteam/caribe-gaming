@@ -60,6 +60,11 @@ interface CategoriaCard {
 
 type AbaVitrine = 'alta' | 'descontos' | 'acessiveis' | 'gratis';
 
+/** O que muda a home: jogo, estoque e preço. Duas listas com a mesma assinatura montam a mesma home. */
+export function assinaturaCatalogo(lista: JogoCard[]): string {
+  return JSON.stringify(lista.map((j) => [j.id, j.estoque, j.gratis, j.preco ?? null]));
+}
+
 const BADGES_DESTAQUE = [
   'OFERTA DO DIA',
   'DESTAQUE DA SEMANA',
@@ -112,6 +117,8 @@ export class Home implements OnInit, OnDestroy {
   ofertasSelectedIndex = 0;
 
   carregado = false;
+  /** Resumo da última lista montada (ver assinaturaCatalogo). */
+  private assinaturaAtual = '';
   activeHeroIndex = 0;
   recentIndex = 0;
   recentAnimKey = 0;
@@ -237,6 +244,11 @@ export class Home implements OnInit, OnDestroy {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (lista) => {
+          // Mesma lista de antes (preços e estoque iguais): não remonta os carrosséis,
+          // que voltariam para o primeiro slide.
+          const assinatura = assinaturaCatalogo(lista);
+          if (this.carregado && assinatura === this.assinaturaAtual) return;
+          this.assinaturaAtual = assinatura;
           this.catalogo = lista;
           this.montarHome();
         },
@@ -636,26 +648,25 @@ export class Home implements OnInit, OnDestroy {
     return d?.screenshot ?? d?.header ?? '';
   }
 
+  /** Texto e imagens dos destaques: UMA requisição para todos (antes era uma por jogo). */
   private carregarDetalhesDestaque(ids: number[]): void {
-    for (const id of ids) {
-      if (this.detalhesDestaque.has(id)) continue;
-      this.detalhesDestaque.set(id, { descricao: '', screenshot: null, header: null });
+    const faltando = ids.filter((id) => !this.detalhesDestaque.has(id));
+    if (faltando.length === 0) return;
+    for (const id of faltando) this.detalhesDestaque.set(id, { descricao: '', screenshot: null, header: null });
 
-      this.jogosApi
-        .obterJogo(String(id))
-        .pipe(take(1))
-        .subscribe({
-          next: (d) => {
-            this.detalhesDestaque.set(id, {
-              descricao: this.resumir(d.descricao ?? ''),
-              screenshot: d.imagens?.[1] ?? null,
-              header: d.background_image ?? null,
-            });
-            this.atualizarDestaquesComDetalhes();
-          },
-          error: () => {},
-        });
-    }
+    this.jogosApi
+      .obterDestaques(faltando)
+      .pipe(take(1))
+      .subscribe((destaques) => {
+        for (const [id, d] of Object.entries(destaques)) {
+          this.detalhesDestaque.set(Number(id), {
+            descricao: this.resumir(d.descricao ?? ''),
+            screenshot: d.screenshot,
+            header: d.header,
+          });
+        }
+        if (Object.keys(destaques).length) this.atualizarDestaquesComDetalhes();
+      });
   }
 
   private resumir(texto: string, max = 135): string {

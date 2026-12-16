@@ -2,6 +2,7 @@ import { Component, inject, signal, computed, OnInit, OnDestroy } from '@angular
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { PLATFORM_ID } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   AbstractControl,
   FormBuilder,
@@ -217,6 +218,8 @@ export class Checkout implements OnInit, OnDestroy {
   // estado geral
   /** demo: telas simuladas + /demo-pay; mercadopago: Mercado Pago dentro do site (conta de teste). */
   modo = signal<ModoPagamento>('demo');
+  /** O backend aceita "simular pagamento" (desligado em produção): mostra os botões de simulação. */
+  simulacaoPermitida = signal<boolean>(false);
   /** Public Key do Mercado Pago (vem do backend). */
   private publicKey: string | null = null;
 
@@ -347,6 +350,7 @@ export class Checkout implements OnInit, OnDestroy {
         // Sem Public Key não há como mostrar o formulário de cartão: fica no modo simulado.
         this.modo.set(config.modo === 'mercadopago' && config.publicKey ? 'mercadopago' : 'demo');
         this.publicKey = config.publicKey;
+        this.simulacaoPermitida.set(config.simulacao);
         this.selecionarPagamento(this.metodoPagamento());
       },
       error: () => this.modo.set('demo'),
@@ -479,11 +483,26 @@ export class Checkout implements OnInit, OnDestroy {
         error: (erro) => {
           this.processandoPagamento.set(false);
           this.erroPagamento.set(mensagemDeErro(erro, 'Não foi possível criar o pedido. Tente novamente.'));
+          // O backend respondeu com erro: o pedido não existe ou ficou como falho. A próxima
+          // tentativa precisa de outra chave, senão o backend devolveria o mesmo pedido falho.
+          // Sem resposta (status 0) o pedido pode ter sido criado: mantém a chave.
+          if (!(erro instanceof HttpErrorResponse) || erro.status !== 0) {
+            this.chaveIdempotencia = this.novaChave();
+          }
         },
       });
   }
 
   private seguirComPedido(pedido: Pedido): void {
+    // Repetição de um pedido que já falhou/foi cancelado: começa outro na próxima tentativa.
+    if (pedido.status === 'failed' || pedido.status === 'cancelled') {
+      this.processandoPagamento.set(false);
+      this.chaveIdempotencia = this.novaChave();
+      this.guardarPedido(null);
+      this.erroPagamento.set('Não foi possível gerar o pagamento. Tente novamente.');
+      return;
+    }
+
     this.pedido.set(pedido);
     this.guardarPedido(pedido.id);
 
@@ -512,6 +531,13 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   voltarParaDados(): void {
+    // Desistiu deste pagamento: cancela o pedido, para o Pix/boleto antigo não poder mais ser
+    // pago (senão o cliente poderia pagar este e o próximo). Sem esperar: a tela volta já.
+    const anterior = this.pedido();
+    if (anterior && (anterior.status === 'pending' || anterior.status === 'payment_pending')) {
+      this.checkoutApi.cancelarPedido(anterior.id).subscribe({ error: () => {} });
+    }
+
     this.limparTimers();
     this.desmontarCartao();
     this.dadosMp.set(null);
@@ -633,6 +659,7 @@ export class Checkout implements OnInit, OnDestroy {
           if (PEDIDO_PAGO.includes(pedido.status)) {
             this.concluirCompra(pedido);
           } else if (pedido.status === 'failed' || pedido.status === 'cancelled') {
+            this.pedido.set(pedido); // já não está pendente: voltar não precisa cancelar
             this.erroPagamento.set('O pagamento expirou ou foi cancelado. Gere um novo para continuar.');
             this.voltarParaDadosComErro();
           }
