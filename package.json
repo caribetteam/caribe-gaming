@@ -9,7 +9,8 @@
     "watch": "ng build --watch --configuration development",
     "test": "ng test --watch=false",
     "test:watch": "ng test",
-    "serve:ssr:caribe-gaming": "node dist/caribe-gaming/server/server.mjs"
+    "serve:ssr:caribe-gaming": "node dist/caribe-gaming/server/server.mjs",
+    "prepare": "node scripts/setup-githooks.mjs"
   },
   "private": true,
   "packageManager": "npm@11.13.0",

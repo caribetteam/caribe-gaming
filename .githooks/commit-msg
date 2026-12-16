@@ -1,0 +1,9 @@
+#!/bin/sh
+# Tira o Claude da mensagem do commit (linha "Co-Authored-By: Claude ..." e
+# "Generated with Claude Code"), para ele não aparecer como colaborador no GitHub.
+msg_file="$1"
+tmp_file="$msg_file.tmp"
+grep -v -i -E '^co-authored-by:.*(claude|anthropic)|generated with \[?claude code' "$msg_file" > "$tmp_file"
+# remove linhas em branco sobrando no fim
+awk '{ lines[NR] = $0 } END { n = NR; while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print lines[i] }' "$tmp_file" > "$msg_file"
+rm -f "$tmp_file"
