@@ -33,7 +33,19 @@
 
     <div class="campo">
       <label for="senha">Senha</label>
-      <input id="senha" type="password" formControlName="senha" placeholder="Mínimo 6 caracteres" />
+      <div class="campo-senha">
+        <input id="senha" [type]="mostrarSenha ? 'text' : 'password'" formControlName="senha" placeholder="Mínimo 6 caracteres" autocomplete="new-password" />
+        <button
+          type="button"
+          class="btn-olho"
+          (click)="mostrarSenha = !mostrarSenha"
+          [attr.aria-label]="mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'"
+          [attr.aria-pressed]="mostrarSenha"
+          [title]="mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'"
+        >
+          <i class="fa-solid" [class.fa-eye]="!mostrarSenha" [class.fa-eye-slash]="mostrarSenha" aria-hidden="true"></i>
+        </button>
+      </div>
 
       <span
         class="erro"
@@ -45,12 +57,25 @@
 
     <div class="campo">
       <label for="confirmarSenha">Confirmar senha</label>
-      <input
-        id="confirmarSenha"
-        type="password"
-        formControlName="confirmarSenha"
-        placeholder="Repita a senha"
-      />
+      <div class="campo-senha">
+        <input
+          id="confirmarSenha"
+          [type]="mostrarConfirmacao ? 'text' : 'password'"
+          formControlName="confirmarSenha"
+          placeholder="Repita a senha"
+          autocomplete="new-password"
+        />
+        <button
+          type="button"
+          class="btn-olho"
+          (click)="mostrarConfirmacao = !mostrarConfirmacao"
+          [attr.aria-label]="mostrarConfirmacao ? 'Ocultar senha' : 'Mostrar senha'"
+          [attr.aria-pressed]="mostrarConfirmacao"
+          [title]="mostrarConfirmacao ? 'Ocultar senha' : 'Mostrar senha'"
+        >
+          <i class="fa-solid" [class.fa-eye]="!mostrarConfirmacao" [class.fa-eye-slash]="mostrarConfirmacao" aria-hidden="true"></i>
+        </button>
+      </div>
 
       <span
         class="erro"

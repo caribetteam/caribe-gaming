@@ -21,4 +21,8 @@ export class Carrinho {
   limparCarrinho() {
     this.carrinhoFacade.limparCarrinho();
   }
+
+  moeda(valor: number): string {
+    return (valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
 }

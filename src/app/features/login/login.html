@@ -18,7 +18,19 @@
 
     <div class="campo">
       <label for="senha">Senha</label>
-      <input id="senha" type="password" formControlName="senha" placeholder="••••••••" />
+      <div class="campo-senha">
+        <input id="senha" [type]="mostrarSenha ? 'text' : 'password'" formControlName="senha" placeholder="••••••••" autocomplete="current-password" />
+        <button
+          type="button"
+          class="btn-olho"
+          (click)="mostrarSenha = !mostrarSenha"
+          [attr.aria-label]="mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'"
+          [attr.aria-pressed]="mostrarSenha"
+          [title]="mostrarSenha ? 'Ocultar senha' : 'Mostrar senha'"
+        >
+          <i class="fa-solid" [class.fa-eye]="!mostrarSenha" [class.fa-eye-slash]="mostrarSenha" aria-hidden="true"></i>
+        </button>
+      </div>
 
       <span class="erro" *ngIf="loginForm.get('senha')?.touched && loginForm.get('senha')?.invalid">
         A senha deve ter no mínimo 6 caracteres

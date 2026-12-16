@@ -2,12 +2,25 @@ import { isPlatformBrowser } from '@angular/common';
 import { Injectable, signal, computed, effect, inject, PLATFORM_ID } from '@angular/core';
 import { ItemCarrinho } from '../models/item-carrinho';
 
+/** Máximo de unidades do mesmo jogo no carrinho. */
+export const MAXIMO_POR_JOGO = 10;
+
+const limitar = (quantidade: number | undefined) =>
+  Math.min(MAXIMO_POR_JOGO, Math.max(1, Math.floor(Number(quantidade) || 1)));
+
+/** Corrige quantidades inválidas ou exageradas (ex.: carrinhos salvos antes do limite). */
+export function normalizarItens(itens: ItemCarrinho[]): ItemCarrinho[] {
+  return (Array.isArray(itens) ? itens : []).map((item) => ({ ...item, quantidade: limitar(item.quantidade) }));
+}
+
 @Injectable({
   providedIn: 'root',
 })
 export class CarrinhoService {
   private platformId = inject(PLATFORM_ID);
   private readonly chaveStorage = 'caribe-gaming-carrinho';
+  /** De quem é o carrinho salvo neste navegador (uid). Sem dono = montado sem login. */
+  private readonly chaveDono = 'caribe-gaming-carrinho-dono';
   private carrinho = signal<ItemCarrinho[]>(this.carregarCarrinhoSalvo());
 
   // Propriedades reativas computadas para os componentes
@@ -29,7 +42,18 @@ export class CarrinhoService {
 
   // Define os itens do carrinho (usado quando a nuvem carrega ou sincroniza)
   definirItens(itens: ItemCarrinho[]) {
-    this.carrinho.set(itens);
+    this.carrinho.set(normalizarItens(itens));
+  }
+
+  /** uid da conta dona do carrinho salvo neste navegador (null = carrinho de visitante). */
+  obterDono(): string | null {
+    return this.estaNoNavegador() ? localStorage.getItem(this.chaveDono) : null;
+  }
+
+  definirDono(uid: string | null) {
+    if (!this.estaNoNavegador()) return;
+    if (uid) localStorage.setItem(this.chaveDono, uid);
+    else localStorage.removeItem(this.chaveDono);
   }
 
   // Adiciona o produto ou aumenta a quantidade se já estiver no carrinho
@@ -46,12 +70,12 @@ export class CarrinhoService {
         const itemExistente = novaLista[indexExistente];
         novaLista[indexExistente] = {
           ...itemExistente,
-          quantidade: (itemExistente.quantidade || 1) + (produto.quantidade || 1),
+          quantidade: limitar((itemExistente.quantidade || 1) + (produto.quantidade || 1)),
         };
         return novaLista;
       }
 
-      return [...lista, { ...produto, quantidade: produto.quantidade || 1 }];
+      return [...lista, { ...produto, quantidade: limitar(produto.quantidade) }];
     });
   }
 
@@ -61,7 +85,7 @@ export class CarrinhoService {
 
     novaLista[indice] = {
       ...novaLista[indice],
-      quantidade: (novaLista[indice].quantidade || 1) + 1,
+      quantidade: limitar((novaLista[indice].quantidade || 1) + 1),
     };
 
     return novaLista;
@@ -96,6 +120,7 @@ diminuirQuantidade(indice: number) {
     this.carrinho.set([]);
     if (this.estaNoNavegador()) {
       localStorage.removeItem(this.chaveStorage);
+      localStorage.removeItem(this.chaveDono);
     }
   }
 
@@ -108,7 +133,7 @@ diminuirQuantidade(indice: number) {
     const dadosSalvos = localStorage.getItem(this.chaveStorage);
     if (!dadosSalvos) return [];
     try {
-      return JSON.parse(dadosSalvos) as ItemCarrinho[];
+      return normalizarItens(JSON.parse(dadosSalvos) as ItemCarrinho[]);
     } catch {
       return [];
     }
