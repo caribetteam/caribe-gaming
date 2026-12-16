@@ -3,7 +3,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { Auth, user } from '@angular/fire/auth';
 import { Firestore, doc, docData, setDoc } from '@angular/fire/firestore';
 import { Subscription } from 'rxjs';
-import { CarrinhoService } from '../services/carrinho.service';
+import { CarrinhoService, MAXIMO_POR_JOGO, normalizarItens } from '../services/carrinho.service';
 import { ItemCarrinho } from '../models/item-carrinho';
 
 @Injectable({
@@ -25,6 +25,7 @@ export class CarrinhoFacade {
   quantidade = this.carrinhoService.quantidade;
   total = this.carrinhoService.total;
   carrinhoVazio = this.carrinhoService.carrinhoVazio;
+  readonly maximoPorJogo = MAXIMO_POR_JOGO;
 
   constructor() {
     if (isPlatformBrowser(this.platformId)) {
@@ -112,19 +113,23 @@ export class CarrinhoFacade {
           primeiraLeitura = false;
           this.isCarregandoNuvem = false;
 
-          if (itensLocais.length > 0) {
-            // Caso tenha itens no dispositivo antes de logar, junta com o que está na nuvem
-            const itensMesclados = this.mesclarCarrinhos(itensNuvem, itensLocais);
-            this.carrinhoService.definirItens(itensMesclados);
-            this.salvarNoFirestore(uid, itensMesclados);
-          } else {
-            // Caso do PC/Outro dispositivo novo: carrega direto da nuvem para o LocalStorage do PC!
-            this.carrinhoService.definirItens(itensNuvem);
+          // Só junta com a nuvem o carrinho montado SEM login neste navegador. Se o carrinho
+          // salvo aqui já é a cópia desta conta, somar duplicaria tudo a cada recarga da página.
+          const carrinhoDeVisitante = itensLocais.length > 0 && this.carrinhoService.obterDono() !== uid;
+          const itens = carrinhoDeVisitante
+            ? normalizarItens(this.mesclarCarrinhos(itensNuvem, itensLocais))
+            : normalizarItens(itensNuvem);
+          this.carrinhoService.definirItens(itens);
+          this.carrinhoService.definirDono(uid);
+          // Salva se juntou itens ou se corrigiu quantidades exageradas que estavam na nuvem.
+          if (carrinhoDeVisitante || !this.saoIguais(itens, itensNuvem)) {
+            this.salvarNoFirestore(uid, itens);
           }
         } else {
           // Atualização em tempo real caso o carrinho seja modificado em outro dispositivo aberto
-          if (!this.saoIguais(itensNuvem, itensLocais)) {
-            this.carrinhoService.definirItens(itensNuvem);
+          const itens = normalizarItens(itensNuvem);
+          if (!this.saoIguais(itens, itensLocais)) {
+            this.carrinhoService.definirItens(itens);
           }
         }
       },

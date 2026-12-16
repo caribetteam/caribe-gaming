@@ -48,19 +48,50 @@ export class SteamError extends Error {
   }
 }
 
-async function getJson(url: URL): Promise<unknown> {
+/** Esperas antes de cada nova tentativa: os 5xx da Steam costumam ser passageiros. */
+const RETRY_DELAYS_MS = [300, 1_000];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Uma tentativa. `retryable` diz se vale tentar de novo (5xx ou falha de rede que não seja timeout). */
+async function attempt(url: URL): Promise<{ ok: true; json: unknown } | { ok: false; error: SteamError; retryable: boolean }> {
   const started = Date.now();
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((error) => {
-    log.error('steam unavailable', { path: url.pathname, error });
-    throw new SteamError('Steam indisponível.');
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (error) {
+    // Timeout não se repete: já esperamos TIMEOUT_MS e o cliente está aguardando.
+    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    log.error('steam unavailable', { path: url.pathname, timedOut, error });
+    return { ok: false, error: new SteamError('Steam indisponível.'), retryable: !timedOut };
+  }
   const durationMs = Date.now() - started;
   if (!response.ok) {
     log.warn('steam request failed', { path: url.pathname, status: response.status, durationMs });
-    throw new SteamError('A Steam recusou a consulta.', response.status);
+    return {
+      ok: false,
+      error: new SteamError('A Steam recusou a consulta.', response.status),
+      retryable: response.status >= 500,
+    };
   }
   log.debug('steam request', { path: url.pathname, status: response.status, durationMs });
-  return response.json();
+  try {
+    return { ok: true, json: await response.json() };
+  } catch {
+    log.warn('steam returned invalid json', { path: url.pathname, durationMs });
+    return { ok: false, error: new SteamError('A Steam respondeu algo inválido.', response.status), retryable: true };
+  }
+}
+
+async function getJson(url: URL): Promise<unknown> {
+  for (let i = 0; ; i++) {
+    const result = await attempt(url);
+    if (result.ok) return result.json;
+    const delay = RETRY_DELAYS_MS[i];
+    if (!result.retryable || delay === undefined) throw result.error;
+    log.info('steam retry', { path: url.pathname, attempt: i + 2, delayMs: delay });
+    await sleep(delay);
+  }
 }
 
 function buildUrl(base: string, path: string, params: Record<string, string | undefined>): URL {

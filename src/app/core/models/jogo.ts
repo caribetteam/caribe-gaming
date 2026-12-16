@@ -38,6 +38,8 @@ export interface DetalhesJogo {
   requisitos?: { minimos: string | null; recomendados: string | null };
   gratis?: boolean;
   estoque?: boolean;
+  /** À venda, mas sem chave no estoque: dá para pedir aviso por e-mail. */
+  semChave?: boolean;
   preco?: {
     atual: string;
     original: string | null;
@@ -719,3 +721,18 @@ export const CATALOGO: JogoCatalogo[] = [
   { appid: 268500, nome: 'XCOM® 2', plataformas: ['PC', 'PS'], generos: ['Estratégia', 'Turnos'], categorias: ['strategy'] },
   { appid: 200510, nome: 'XCOM: Enemy Unknown', plataformas: ['PC'], generos: ['Estratégia', 'Turnos'], categorias: ['strategy'] },
 ];
+/**
+ * Junta ao CATALOGO os jogos cadastrados como ativos no admin (ver carregarJogosDoAdmin).
+ * Jogos que já estão na lista acima não mudam. Devolve quantos entraram.
+ */
+export function adicionarAoCatalogo(jogos: JogoCatalogo[]): number {
+  const existentes = new Set(CATALOGO.map((j) => j.appid));
+  let novos = 0;
+  for (const jogo of jogos) {
+    if (existentes.has(jogo.appid)) continue;
+    existentes.add(jogo.appid);
+    CATALOGO.push(jogo);
+    novos++;
+  }
+  return novos;
+}

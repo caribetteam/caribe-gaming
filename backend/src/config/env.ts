@@ -22,9 +22,11 @@ const envSchema = z.object({
   PAYMENTS_MODE: z.enum(['demo', 'mercadopago']).default('demo'),
   MERCADOPAGO_API_URL: z.string().url().default('https://api.mercadopago.com'),
   MERCADOPAGO_ACCESS_TOKEN: optionalSecret,
+  // Public Key da mesma aplicação: vai para o site, que a usa para tokenizar o cartão.
+  MERCADOPAGO_PUBLIC_KEY: optionalSecret,
   MERCADOPAGO_WEBHOOK_SECRET: optionalSecret,
-  // Modo teste: toda preferência sai com este comprador de teste (ex.: test_user_123@testuser.com),
-  // no lugar do e-mail/CPF do cliente. O Mercado Pago recusa contas reais com credenciais de teste.
+  // Comprador de teste enviado em todo pagamento (ex.: test_user_123@testuser.com), no lugar do
+  // e-mail/CPF do cliente. O Mercado Pago recusa misturar conta de teste com dados reais.
   MERCADOPAGO_TEST_PAYER_EMAIL: z.preprocess(
     (value) => (value === '' ? undefined : value),
     z.string().email().optional(),
@@ -38,6 +40,8 @@ const envSchema = z.object({
   EMAILJS_TEMPLATE_ID: optionalSecret,
   EMAILJS_PUBLIC_KEY: optionalSecret,
   EMAILJS_PRIVATE_KEY: optionalSecret,
+  // Modelo do e-mail "o jogo voltou ao estoque" (sem ele, os avisos ficam guardados e não saem)
+  EMAILJS_STOCK_TEMPLATE_ID: optionalSecret,
   RAWG_API_KEY: optionalSecret,
   RAWG_API_URL: z.string().url().default('https://api.rawg.io/api'),
 });
@@ -55,7 +59,7 @@ if (values.APP_MODE === 'integrated') {
   required.push('FIREBASE_PROJECT_ID', 'FIREBASE_CLIENT_EMAIL', 'FIREBASE_PRIVATE_KEY');
 }
 if (values.PAYMENTS_MODE === 'mercadopago') {
-  required.push('MERCADOPAGO_ACCESS_TOKEN');
+  required.push('MERCADOPAGO_ACCESS_TOKEN', 'MERCADOPAGO_PUBLIC_KEY');
   // O webhook só é chamado com URL pública; em localhost ele não chega, e a volta do
   // Mercado Pago confere o pagamento. Sem o segredo, a rota do webhook responde 503.
   if (values.BACKEND_PUBLIC_URL) {
@@ -83,6 +87,7 @@ export const env = {
   paymentsMode: values.PAYMENTS_MODE,
   mercadoPagoApiUrl: values.MERCADOPAGO_API_URL,
   mercadoPagoAccessToken: values.MERCADOPAGO_ACCESS_TOKEN,
+  mercadoPagoPublicKey: values.MERCADOPAGO_PUBLIC_KEY,
   mercadoPagoWebhookSecret: values.MERCADOPAGO_WEBHOOK_SECRET,
   mercadoPagoTestPayerEmail: values.MERCADOPAGO_TEST_PAYER_EMAIL,
   backendPublicUrl: values.BACKEND_PUBLIC_URL?.replace(/\/$/, ''),
@@ -92,6 +97,7 @@ export const env = {
     templateId: values.EMAILJS_TEMPLATE_ID,
     publicKey: values.EMAILJS_PUBLIC_KEY,
     privateKey: values.EMAILJS_PRIVATE_KEY,
+    stockTemplateId: values.EMAILJS_STOCK_TEMPLATE_ID,
   },
   rawgApiKey: values.RAWG_API_KEY,
   rawgApiUrl: values.RAWG_API_URL,

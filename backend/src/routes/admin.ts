@@ -5,12 +5,15 @@ import { env } from '../config/env.js';
 import { getAdminAuth, getDb } from '../config/firebase.js';
 import { docIdPattern, docsWithId, nowIso, withId } from '../config/firestore-utils.js';
 import { recordAudit } from '../lib/audit.js';
+import { logger } from '../lib/logger.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/admin.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { invalidateCatalogOverrides } from '../services/catalog.js';
+import { invalidateProductsList } from './products.js';
 import {
   deliverOrderEmail,
+  fulfillPendingOrders,
   getOrderDoc,
   markOrderPaid,
   reconcileOrder,
@@ -19,6 +22,7 @@ import {
 } from '../services/order.js';
 import { toPublicReview, type ReviewDoc } from './reviews.js';
 import { setUserRole } from '../services/roles.js';
+import { adjustStock, notifyStockAlerts, stockSummary, waitingAlertsByProduct } from '../services/stock.js';
 
 const idSchema = z.string().regex(docIdPattern);
 const roleSchema = z.enum(['customer', 'admin']);
@@ -37,7 +41,9 @@ const productSchema = z.object({
   price_cents_override: z.number().int().min(0).nullable().optional(),
   active: z.boolean().default(true),
 });
-const productPatchSchema = productSchema.partial();
+// Sem o default de `active`: no Zod 4 o default vale mesmo em .partial(), e mudar só o preço
+// recolocaria à venda um jogo que o admin tirou.
+const productPatchSchema = productSchema.extend({ active: z.boolean() }).partial();
 
 const orderActionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('cancel'), reason: reasonSchema }),
@@ -92,7 +98,7 @@ adminRouter.get('/admin/summary', async (_request, response, next) => {
 
     let result;
     try {
-      const [statusCounts, revenue, revenue30, users, products, inactive, keys, reviews] = await Promise.all([
+      const [statusCounts, revenue, revenue30, users, products, inactive, keys, reviews, waitingKeys] = await Promise.all([
         Promise.all(statuses.map((status) => orders.where('status', '==', status).count().get())),
         orders
           .where('status', 'in', ['paid', 'completed'])
@@ -107,6 +113,7 @@ adminRouter.get('/admin/summary', async (_request, response, next) => {
         db.collection('products').where('active', '==', false).count().get(),
         db.collection('key_stock').where('status', '==', 'available').count().get(),
         db.collection('reviews').count().get(),
+        orders.where('keys_pending_products', '!=', []).count().get(),
       ]);
       const byStatus = Object.fromEntries(statuses.map((status, index) => [status, statusCounts[index]!.data().count]));
       result = {
@@ -120,9 +127,11 @@ adminRouter.get('/admin/summary', async (_request, response, next) => {
         inactiveProducts: inactive.data().count,
         availableKeys: keys.data().count,
         reviews: reviews.data().count,
+        ordersWaitingKeys: waitingKeys.data().count,
         paymentsMode: env.paymentsMode,
       };
-    } catch {
+    } catch (cause) {
+      (_request.log ?? logger).error('admin summary query failed', { error: cause });
       throw new HttpError(502, 'Não foi possível carregar o resumo administrativo.', 'admin_summary_failed');
     }
     response.json(result);
@@ -177,6 +186,7 @@ adminRouter.post('/admin/products', async (request, response, next) => {
     });
 
     invalidateCatalogOverrides();
+    invalidateProductsList();
     await recordAudit(
       {
         actor: getAuthenticatedUserId(request),
@@ -215,6 +225,7 @@ adminRouter.patch('/admin/products/:id', async (request, response, next) => {
     });
 
     invalidateCatalogOverrides();
+    invalidateProductsList();
     await recordAudit(
       {
         actor: getAuthenticatedUserId(request),
@@ -243,6 +254,7 @@ adminRouter.delete('/admin/products/:id', async (request, response, next) => {
     }
     await ref.update({ active: false, updated_at: nowIso() });
     invalidateCatalogOverrides();
+    invalidateProductsList();
     await recordAudit(
       { actor: getAuthenticatedUserId(request), action: 'product.deactivated', target_type: 'product', target_id: id },
       request.log,
@@ -271,6 +283,7 @@ function orderSummary(id: string, order: OrderDoc) {
     mp_payment_id: order.mp_payment_id ?? null,
     items_count: (order.items ?? []).reduce((sum, item) => sum + item.quantity, 0),
     email_sent: Boolean(order.email_sent_at),
+    keys_pending: (order.keys_pending_products ?? []).length > 0,
     created_at: order.created_at,
     updated_at: order.updated_at,
     paid_at: order.paid_at ?? null,
@@ -435,15 +448,16 @@ adminRouter.post('/admin/orders/:id/actions', async (request, response, next) =>
 
 adminRouter.get('/admin/keys', async (_request, response, next) => {
   try {
-    const snapshot = await getDb().collection('key_stock').select('product_id', 'status').get();
-    const byProduct = new Map<string, { product_id: string; available: number; sold: number }>();
-    for (const doc of snapshot.docs) {
-      const productId = String(doc.get('product_id'));
-      const entry = byProduct.get(productId) ?? { product_id: productId, available: 0, sold: 0 };
-      if (doc.get('status') === 'available') entry.available += 1;
-      else entry.sold += 1;
-      byProduct.set(productId, entry);
+    // Resumo do estoque: 1 leitura, em vez de ler as chaves uma a uma.
+    const [summary, waiting] = await Promise.all([stockSummary(), waitingAlertsByProduct()]);
+    type Entry = { product_id: string; available: number; sold: number; waiting: number };
+    const byProduct = new Map<string, Entry>();
+    const entry = (productId: string) =>
+      byProduct.get(productId) ?? byProduct.set(productId, { product_id: productId, available: 0, sold: 0, waiting: 0 }).get(productId)!;
+    for (const [productId, counts] of summary) {
+      if (counts.available || counts.sold) Object.assign(entry(productId), counts);
     }
+    for (const [productId, count] of waiting) entry(productId).waiting = count;
     response.json({ stock: [...byProduct.values()].sort((a, b) => a.available - b.available) });
   } catch (error) {
     next(error);
@@ -495,7 +509,21 @@ adminRouter.post('/admin/keys', async (request, response, next) => {
       },
       request.log,
     );
-    response.status(201).json({ imported: fresh.length, duplicates: input.codes.length - fresh.length });
+    if (fresh.length > 0) await adjustStock([{ productId: input.product_id, available: fresh.length }]);
+
+    // Com chave nova: primeiro completa quem já pagou e esperava, depois avisa quem pediu aviso.
+    let ordersCompleted = 0;
+    let alertsSent = 0;
+    if (fresh.length > 0) {
+      ordersCompleted = await fulfillPendingOrders(input.product_id, request.log);
+      alertsSent = await notifyStockAlerts(input.product_id, request.log);
+    }
+    response.status(201).json({
+      imported: fresh.length,
+      duplicates: input.codes.length - fresh.length,
+      ordersCompleted,
+      alertsSent,
+    });
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, zodMessage(error), 'invalid_keys_import') : error);
   }

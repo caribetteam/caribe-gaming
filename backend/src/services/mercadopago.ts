@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { env } from '../config/env.js';
 import { logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
@@ -7,25 +7,47 @@ const log = logger.child({ module: 'mercadopago' });
 
 export type PaymentMethod = 'pix' | 'cartao' | 'boleto';
 
-export interface PreferenceItem {
-  id: string;
-  title: string;
-  quantity: number;
-  unitPriceCents: number;
+/** Dados do cartão já tokenizado no navegador (o número do cartão nunca passa pelo backend). */
+export interface CardPaymentInput {
+  token: string;
+  /** Bandeira, como o Mercado Pago chama: master, visa, elo... */
+  paymentMethodId: string;
+  installments: number;
 }
 
-export interface CreatePreferenceInput {
+export interface CreateMpOrderInput {
   orderId: string;
-  orderNumber: string;
-  items: PreferenceItem[];
+  totalCents: number;
   paymentMethod: PaymentMethod;
-  payer: { name: string; email: string; cpfCnpj: string };
+  /** Obrigatório para cartão. */
+  card?: CardPaymentInput;
 }
 
-export interface MercadoPagoPreference {
+export interface MercadoPagoOrderPayment {
   id: string;
-  init_point: string;
-  sandbox_init_point?: string;
+  status: string;
+  status_detail?: string;
+  amount?: string;
+  date_of_expiration?: string;
+  payment_method?: {
+    id?: string;
+    type?: string;
+    ticket_url?: string;
+    qr_code?: string;
+    qr_code_base64?: string;
+    barcode_content?: string;
+    digitable_line?: string;
+  };
+}
+
+/** Order da API de Orders do Mercado Pago (POST/GET /v1/orders). */
+export interface MercadoPagoOrder {
+  id: string;
+  status: string;
+  status_detail?: string;
+  external_reference?: string | null;
+  total_amount: string;
+  transactions?: { payments?: MercadoPagoOrderPayment[] };
 }
 
 export interface MercadoPagoPayment {
@@ -37,38 +59,96 @@ export interface MercadoPagoPayment {
   payment_type_id?: string;
 }
 
-// Tipos que o Checkout Pro deixa de oferecer, para respeitar o método escolhido no site.
-const EXCLUDED_TYPES: Record<PaymentMethod, string[]> = {
-  pix: ['credit_card', 'debit_card', 'ticket', 'prepaid_card'],
-  cartao: ['ticket', 'bank_transfer', 'atm'],
-  boleto: ['credit_card', 'debit_card', 'bank_transfer', 'prepaid_card'],
-};
-
-/** Credenciais de teste: token TEST-... ou um comprador de teste configurado. */
-export function isMercadoPagoTestMode(): boolean {
-  return Boolean(env.mercadoPagoAccessToken?.startsWith('TEST-') || env.mercadoPagoTestPayerEmail);
+/** O que o cliente precisa para pagar Pix ou boleto, gerado pelo Mercado Pago. */
+export interface PaymentInstructions {
+  qr_code: string | null;
+  qr_code_base64: string | null;
+  ticket_url: string | null;
+  digitable_line: string | null;
+  barcode: string | null;
+  expires_at: string | null;
 }
 
+const PAYMENT_TYPES: Record<Exclude<PaymentMethod, 'cartao'>, { id: string; type: string }> = {
+  pix: { id: 'pix', type: 'bank_transfer' },
+  boleto: { id: 'boleto', type: 'ticket' },
+};
+
+/** Comprador de teste usado quando não há MERCADOPAGO_TEST_PAYER_EMAIL. */
+export const DEFAULT_TEST_PAYER_EMAIL = 'test_payer@example.com';
+
 /**
- * Pagador enviado na preferência. Em modo teste, o Mercado Pago só aceita pagadores
- * que sejam usuários de teste: com o e-mail/CPF real do cliente o pagamento é recusado
- * ("uma das partes é de teste"). Por isso, em teste, qualquer cliente paga como o
- * comprador de teste de MERCADOPAGO_TEST_PAYER_EMAIL. O pedido continua com o e-mail
- * real do cliente, que é para onde vão as chaves.
+ * Pagador enviado ao Mercado Pago. Este projeto só cobra com a conta de teste, e o
+ * Mercado Pago recusa misturar conta de teste com dados reais. Por isso o pagador é
+ * SEMPRE o comprador de teste: nome, e-mail e CPF do cliente nunca vão para o Mercado Pago.
+ * O pedido continua com o e-mail real do cliente, que é para onde vão as chaves.
+ * `first_name: APRO` é o que a documentação de teste pede para o Pix ser aprovado.
  */
-export function preferencePayer(
-  payer: CreatePreferenceInput['payer'],
-  testMode = isMercadoPagoTestMode(),
-): Record<string, unknown> | undefined {
-  if (testMode) {
-    // Sem comprador de teste configurado, não envia pagador: o Mercado Pago pede os dados na página dele.
-    return env.mercadoPagoTestPayerEmail ? { email: env.mercadoPagoTestPayerEmail } : undefined;
-  }
+export function testPayer(method: PaymentMethod): Record<string, unknown> {
   return {
-    name: payer.name,
-    email: payer.email,
-    identification: { type: payer.cpfCnpj.length === 14 ? 'CNPJ' : 'CPF', number: payer.cpfCnpj },
+    email: env.mercadoPagoTestPayerEmail ?? DEFAULT_TEST_PAYER_EMAIL,
+    first_name: 'APRO',
+    last_name: 'Teste',
+    identification: { type: 'CPF', number: '12345678909' },
+    // O boleto exige endereço do pagador.
+    ...(method === 'boleto'
+      ? {
+          address: {
+            zip_code: '01310100',
+            street_name: 'Avenida Paulista',
+            street_number: '1000',
+            neighborhood: 'Bela Vista',
+            city: 'Sao Paulo',
+            state: 'SP',
+          },
+        }
+      : {}),
   };
+}
+
+/** Primeiro pagamento da order (a integração cria sempre um só). */
+export function orderPayment(order: MercadoPagoOrder): MercadoPagoOrderPayment | undefined {
+  return order.transactions?.payments?.[0];
+}
+
+/** QR code do Pix ou dados do boleto, do jeito que o site mostra. */
+export function paymentInstructions(order: MercadoPagoOrder): PaymentInstructions | null {
+  const payment = orderPayment(order);
+  const method = payment?.payment_method;
+  if (!method || (!method.qr_code && !method.digitable_line && !method.ticket_url)) return null;
+  return {
+    qr_code: method.qr_code ?? null,
+    qr_code_base64: method.qr_code_base64 ?? null,
+    ticket_url: method.ticket_url ?? null,
+    digitable_line: method.digitable_line ?? null,
+    barcode: method.barcode_content ?? null,
+    expires_at: payment?.date_of_expiration ?? null,
+  };
+}
+
+/** Motivo de recusa do cartão (status_detail) → mensagem para o cliente. */
+export function cardRejectionMessage(statusDetail: string | undefined): string {
+  switch (statusDetail) {
+    case 'insufficient_amount':
+      return 'Cartão recusado: saldo ou limite insuficiente.';
+    case 'invalid_security_code':
+    case 'bad_filled_security_code':
+      return 'Cartão recusado: código de segurança inválido.';
+    case 'invalid_expiration_date':
+    case 'bad_filled_date':
+      return 'Cartão recusado: data de validade inválida.';
+    case 'bad_filled_other':
+    case 'bad_filled_card_data':
+      return 'Cartão recusado: confira os dados do cartão.';
+    case 'call_for_authorize':
+      return 'Cartão recusado: autorize o pagamento com o banco emissor e tente de novo.';
+    case 'duplicated_payment':
+      return 'Pagamento duplicado: este pagamento já foi feito.';
+    case 'high_risk':
+      return 'Pagamento recusado pela análise de segurança. Tente outro cartão.';
+    default:
+      return 'Cartão recusado pelo banco emissor. Confira os dados ou tente outro cartão.';
+  }
 }
 
 /** Resultado da checagem da conta do token (feita uma vez por processo). */
@@ -79,11 +159,21 @@ export function resetTestAccountCheck(): void {
   testAccountCheck = undefined;
 }
 
+/** Erro do Mercado Pago com o corpo da resposta (ex.: 402 de cartão recusado traz a order). */
+export class MercadoPagoApiError extends HttpError {
+  constructor(
+    public readonly httpStatus: number,
+    public readonly body: unknown,
+  ) {
+    super(502, 'O Mercado Pago recusou a operação de pagamento.', 'mercadopago_request_failed');
+  }
+}
+
 export class MercadoPagoService {
   /**
    * Este projeto só cobra com conta de teste. Token TEST-... é sempre sandbox; um token
    * APP_USR-... só é aceito se a conta dele for um usuário de teste (tag `test_user`).
-   * Com token de conta real, nenhuma preferência é criada.
+   * Com token de conta real, nenhum pagamento é criado.
    */
   async ensureTestAccount(): Promise<void> {
     if (env.mercadoPagoAccessToken?.startsWith('TEST-')) return;
@@ -117,60 +207,63 @@ export class MercadoPagoService {
     }
   }
 
-  /** Credenciais de teste (TEST-...) usam o checkout sandbox. */
-  checkoutUrl(preference: MercadoPagoPreference): string {
-    const isTest = env.mercadoPagoAccessToken?.startsWith('TEST-');
-    return (isTest ? preference.sandbox_init_point : undefined) ?? preference.init_point;
-  }
-
-  async createPreference(input: CreatePreferenceInput): Promise<MercadoPagoPreference> {
+  /**
+   * Cria a cobrança na API de Orders (Checkout Transparente): o cliente paga no próprio
+   * site, sem ir para a página do Mercado Pago e sem login.
+   * Cartão recusado não lança erro: volta a order com status `failed` para o site mostrar o motivo.
+   */
+  async createOrder(input: CreateMpOrderInput): Promise<MercadoPagoOrder> {
     this.ensureAvailable();
     await this.ensureTestAccount();
-    // Daqui em diante a conta é sempre de teste: o cliente real nunca vai como pagador.
-    const payer = preferencePayer(input.payer, true);
-    if (!env.mercadoPagoTestPayerEmail) {
-      log.warn('test credentials without MERCADOPAGO_TEST_PAYER_EMAIL: preference sent without payer', {
-        orderId: input.orderId,
-      });
+
+    const amount = (input.totalCents / 100).toFixed(2);
+    let paymentMethod: Record<string, unknown>;
+    if (input.paymentMethod === 'cartao') {
+      if (!input.card) {
+        throw new HttpError(400, 'Dados do cartão ausentes.', 'card_data_required');
+      }
+      paymentMethod = {
+        id: input.card.paymentMethodId,
+        type: 'credit_card',
+        token: input.card.token,
+        installments: input.card.installments,
+      };
+    } else {
+      paymentMethod = { ...PAYMENT_TYPES[input.paymentMethod] };
     }
+
     const notificationUrl = env.backendPublicUrl
       ? `${env.backendPublicUrl}/api/webhooks/mercado-pago`
       : undefined;
-    if (!notificationUrl) {
-      log.warn('BACKEND_PUBLIC_URL not set: webhook will not be called, status depends on the return page', {
-        orderId: input.orderId,
-      });
-    }
 
-    return this.request<MercadoPagoPreference>('/checkout/preferences', {
-      method: 'POST',
-      // Mesma chave = mesma preferência, caso a requisição seja repetida.
-      headers: { 'X-Idempotency-Key': input.orderId },
-      body: JSON.stringify({
-        items: input.items.map((item) => ({
-          id: item.id,
-          title: item.title,
-          quantity: item.quantity,
-          unit_price: item.unitPriceCents / 100,
-          currency_id: 'BRL',
-        })),
-        ...(payer ? { payer } : {}),
-        payment_methods: {
-          excluded_payment_types: EXCLUDED_TYPES[input.paymentMethod].map((id) => ({ id })),
-        },
-        external_reference: input.orderId,
-        statement_descriptor: 'CARIBE GAMING',
-        back_urls: {
-          success: `${env.publicAppUrl}/checkout?status=approved&order=${input.orderId}`,
-          pending: `${env.publicAppUrl}/checkout?status=pending&order=${input.orderId}`,
-          failure: `${env.publicAppUrl}/checkout?status=failure&order=${input.orderId}`,
-        },
-        // auto_return exige back_url https pública
-        ...(env.publicAppUrl.startsWith('https://') ? { auto_return: 'approved' } : {}),
-        ...(notificationUrl ? { notification_url: notificationUrl } : {}),
-        metadata: { order_number: input.orderNumber },
-      }),
-    });
+    try {
+      return await this.request<MercadoPagoOrder>('/v1/orders', {
+        method: 'POST',
+        // Cada tentativa é uma cobrança nova (um cartão recusado pode ser trocado por outro).
+        headers: { 'X-Idempotency-Key': randomUUID() },
+        body: JSON.stringify({
+          type: 'online',
+          processing_mode: 'automatic',
+          total_amount: amount,
+          external_reference: input.orderId,
+          payer: testPayer(input.paymentMethod),
+          transactions: { payments: [{ amount, payment_method: paymentMethod }] },
+          ...(notificationUrl ? { notification_url: notificationUrl } : {}),
+        }),
+      });
+    } catch (error) {
+      // 402 = pagamento recusado; o corpo traz a order em `data`.
+      if (error instanceof MercadoPagoApiError && error.httpStatus === 402) {
+        const data = (error.body as { data?: MercadoPagoOrder } | undefined)?.data;
+        if (data?.id) return data;
+      }
+      throw error;
+    }
+  }
+
+  async getOrder(mpOrderId: string): Promise<MercadoPagoOrder> {
+    this.ensureAvailable();
+    return this.request<MercadoPagoOrder>(`/v1/orders/${encodeURIComponent(mpOrderId)}`, { method: 'GET' });
   }
 
   async getPayment(paymentId: string): Promise<MercadoPagoPayment> {
@@ -233,6 +326,7 @@ export class MercadoPagoService {
     try {
       const response = await fetch(`${env.mercadoPagoApiUrl}${path}`, {
         ...init,
+        signal: AbortSignal.timeout(20_000),
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
@@ -244,12 +338,13 @@ export class MercadoPagoService {
       const body: unknown = await response.json().catch(() => undefined);
       const durationMs = Date.now() - started;
       if (!response.ok) {
-        log.error('mercadopago request failed', { method, path, status: response.status, durationMs, body });
-        throw new HttpError(
-          502,
-          'O Mercado Pago recusou a operação de pagamento.',
-          'mercadopago_request_failed',
-        );
+        if (response.status === 402) {
+          // 402 = pagamento recusado (ex.: cartão): é um resultado normal, não uma falha da integração.
+          log.warn('mercadopago payment refused', { method, path, durationMs, errors: (body as { errors?: unknown })?.errors });
+        } else {
+          log.error('mercadopago request failed', { method, path, status: response.status, durationMs, body });
+        }
+        throw new MercadoPagoApiError(response.status, body);
       }
 
       log.info('mercadopago request', { method, path, status: response.status, durationMs });
@@ -264,7 +359,7 @@ export class MercadoPagoService {
   }
 }
 
-/** Status do Mercado Pago → status do pedido. */
+/** Status de um pagamento (/v1/payments) → status do pedido. */
 export function mapPaymentStatus(status: string): 'payment_pending' | 'paid' | 'failed' | null {
   switch (status) {
     case 'pending':
@@ -275,6 +370,27 @@ export function mapPaymentStatus(status: string): 'payment_pending' | 'paid' | '
       return 'paid';
     case 'rejected':
     case 'cancelled':
+    case 'refunded':
+    case 'charged_back':
+      return 'failed';
+    default:
+      return null;
+  }
+}
+
+/** Status de uma order (/v1/orders) → status do pedido. */
+export function mapMpOrderStatus(status: string): 'payment_pending' | 'paid' | 'failed' | null {
+  switch (status) {
+    case 'created':
+    case 'processing':
+    case 'action_required':
+      return 'payment_pending';
+    case 'processed':
+      return 'paid';
+    case 'failed':
+    case 'canceled':
+    case 'cancelled':
+    case 'expired':
     case 'refunded':
     case 'charged_back':
       return 'failed';

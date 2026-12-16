@@ -9,6 +9,7 @@ import { FavoritosService } from '../../../core/services/favoritos.service';
 import { AuthFacade } from '../../../core/facades/auth.facade';
 import { Avaliacao, AvaliacoesService } from '../../../core/services/avaliacoes.service';
 import { mensagemDeErro } from '../../../core/services/checkout-api.service';
+import { EstoqueService } from '../../../core/services/estoque.service';
 import { DetalhesJogo, Comentario, JogoCard, Dlc } from '../../../core/models/jogo';
 import { LoaderBarco } from '../carregamento/cacrregamento-barco';
 import { comentariosDoJogo } from '../comentarios';
@@ -31,6 +32,7 @@ export class DetalheJogo implements OnInit, OnDestroy {
   private favoritosService = inject(FavoritosService);
   private authFacade = inject(AuthFacade);
   private avaliacoesService = inject(AvaliacoesService);
+  private estoqueService = inject(EstoqueService);
   private platformId = inject(PLATFORM_ID);
   private doc = inject(DOCUMENT);
 
@@ -38,6 +40,12 @@ export class DetalheJogo implements OnInit, OnDestroy {
   carregando: boolean = true;
   erro: boolean = false;
   emEstoque: boolean = true;
+  /** Esgotado por falta de chave (e não por estar fora de venda): mostra o "Avise-me". */
+  semChave = false;
+  emailAviso = '';
+  enviandoAviso = false;
+  avisoPedido = false;
+  erroAviso: string | null = null;
   jogoIdOuSlug: string = '';
   galeriaImagens: string[] = [];
   indiceAtivo: number = 0;
@@ -152,6 +160,10 @@ export class DetalheJogo implements OnInit, OnDestroy {
 
         this.genero = d.generos ?? '';
         this.emEstoque = d.estoque ?? true;
+        this.semChave = d.semChave === true;
+        this.avisoPedido = false;
+        this.erroAviso = null;
+        this.emailAviso = this.authFacade.usuarioAtual()?.email ?? '';
         this.desconto = d.preco?.desconto ?? 0;
         this.precoFormatado = d.gratis ? 'Grátis' : (d.preco?.atual ?? 'Indisponível');
         this.precoOriginalFormatado = d.preco?.original ?? '';
@@ -448,6 +460,30 @@ export class DetalheJogo implements OnInit, OnDestroy {
   }
 
   selecionarIndice(i: number): void { this.indiceAtivo = i; }
+
+  /** "Avise-me quando chegar": o e-mail sai quando o admin importar chaves deste jogo. */
+  pedirAviso(): void {
+    if (!this.jogo || this.enviandoAviso) return;
+    const email = this.emailAviso.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      this.erroAviso = 'Informe um e-mail válido.';
+      return;
+    }
+    this.enviandoAviso = true;
+    this.erroAviso = null;
+    this.estoqueService.pedirAviso(Number(this.jogo.id), email).subscribe({
+      next: () => {
+        this.enviandoAviso = false;
+        this.avisoPedido = true;
+        this.cdr.markForCheck();
+      },
+      error: (erro) => {
+        this.enviandoAviso = false;
+        this.erroAviso = mensagemDeErro(erro, 'Não foi possível registrar o aviso. Tente novamente.');
+        this.cdr.markForCheck();
+      },
+    });
+  }
 
   adicionarAoCarrinho(): void {
     if (!this.jogo || !this.emEstoque) return;

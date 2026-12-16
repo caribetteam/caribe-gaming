@@ -25,13 +25,21 @@
                   {{ chave }}
                 </button>
               } @empty {
-                <span class="chave-pendente">Chave sendo preparada...</span>
+                <span class="chave-pendente">
+                  {{ p.keys_pending ? 'Aguardando chave: enviaremos por e-mail assim que chegar.' : 'Chave sendo preparada...' }}
+                </span>
               }
             </div>
           }
         </div>
 
-        @if (p.email_sent) {
+        @if (p.keys_pending) {
+          <p>
+            O pagamento foi aprovado, mas o estoque deste jogo acabou durante a sua compra.
+            Assim que a chave chegar, ela é enviada para o seu e-mail e aparece em
+            <a routerLink="/perfil">Meu perfil → Meus pedidos</a>.
+          </p>
+        } @else if (p.email_sent) {
           <p>As chaves também foram enviadas para o seu e-mail. Confira a caixa de spam.</p>
         } @else {
           <p>Suas chaves ficam guardadas em <a routerLink="/perfil">Meu perfil → Meus pedidos</a>.</p>
@@ -63,18 +71,26 @@
 
             <div class="pix-layout">
               <div class="qr-box">
-                <svg
-                  class="qr-svg"
-                  viewBox="-2 -2 33 33"
-                  shape-rendering="crispEdges"
-                  role="img"
-                  aria-label="QR Code PIX de demonstração"
-                >
-                  <rect x="-2" y="-2" width="33" height="33" fill="#ffffff" />
-                  @for (ponto of qrPontos(); track $index) {
-                    <rect [attr.x]="ponto.x" [attr.y]="ponto.y" width="1" height="1" fill="#0b1425" />
-                  }
-                </svg>
+                @if (dadosMp()?.qr_code_base64; as qr) {
+                  <img
+                    class="qr-img"
+                    [src]="'data:image/png;base64,' + qr"
+                    alt="QR Code PIX do Mercado Pago"
+                  />
+                } @else {
+                  <svg
+                    class="qr-svg"
+                    viewBox="-2 -2 33 33"
+                    shape-rendering="crispEdges"
+                    role="img"
+                    aria-label="QR Code PIX de demonstração"
+                  >
+                    <rect x="-2" y="-2" width="33" height="33" fill="#ffffff" />
+                    @for (ponto of qrPontos(); track $index) {
+                      <rect [attr.x]="ponto.x" [attr.y]="ponto.y" width="1" height="1" fill="#0b1425" />
+                    }
+                  </svg>
+                }
               </div>
 
               <div class="pix-info">
@@ -82,10 +98,12 @@
                   <span>Valor</span>
                   <strong>{{ moeda(totalPedido()) }}</strong>
                 </div>
-                <div class="pix-linha">
-                  <span>Expira em</span>
-                  <strong class="contador">{{ tempoFormatado() }}</strong>
-                </div>
+                @if (!dadosMp()) {
+                  <div class="pix-linha">
+                    <span>Expira em</span>
+                    <strong class="contador">{{ tempoFormatado() }}</strong>
+                  </div>
+                }
 
                 <label class="field-label">Pix copia e cola</label>
                 <textarea class="pix-codigo" readonly rows="5" [value]="pixCodigo()"></textarea>
@@ -96,17 +114,30 @@
               </div>
             </div>
 
-            <div class="status-aguardando" role="status">
-              <span class="spinner"></span>
-              Aguardando a confirmação do pagamento...
-            </div>
+            @if (dadosMp()) {
+              <div class="status-teste" role="status">
+                <strong>Pix de teste:</strong> ele não pode ser pago por um banco. Para concluir a
+                compra, clique em <strong>Simular pagamento</strong> abaixo.
+              </div>
+            } @else {
+              <div class="status-aguardando" role="status">
+                <span class="spinner"></span>
+                Aguardando a confirmação do pagamento...
+              </div>
+            }
 
             <div class="painel-acoes">
               <button type="button" class="btn-secundario" (click)="voltarParaDados()">
                 ← Trocar forma de pagamento
               </button>
-              <button type="button" class="btn-simular" (click)="simularPagamentoAgora()">
-                Simular pagamento agora
+              <button
+                type="button"
+                class="btn-simular"
+                [class.destaque]="dadosMp()"
+                [disabled]="processandoPagamento()"
+                (click)="simularPagamentoAgora()"
+              >
+                {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento agora' }}
               </button>
             </div>
 
@@ -115,7 +146,13 @@
             }
 
             <p class="aviso-simulacao">
-              Ambiente de demonstração: nenhum valor é cobrado de verdade.
+              @if (dadosMp()) {
+                Ambiente de teste do Mercado Pago: este Pix foi gerado pelo Mercado Pago, mas numa
+                conta de teste, e não pode ser pago por um banco. Use
+                <strong>Simular pagamento</strong> para confirmar.
+              } @else {
+                Ambiente de demonstração: nenhum valor é cobrado de verdade.
+              }
             </p>
           </section>
         }
@@ -128,7 +165,37 @@
               Pague em qualquer banco, lotérica ou app. A compensação pode levar até 2 dias úteis.
             </p>
 
-            @if (boleto(); as b) {
+            @if (boletoMp(); as b) {
+              <div class="boleto-ficha">
+                <div class="boleto-topo">
+                  <strong>Boleto Mercado Pago</strong>
+                  <span>Valor: <b>{{ moeda(totalPedido()) }}</b></span>
+                </div>
+
+                <div class="boleto-dados">
+                  <div><span>Beneficiário</span><strong>Caribe's Gaming (via Mercado Pago)</strong></div>
+                  <div><span>Valor do documento</span><strong>{{ moeda(totalPedido()) }}</strong></div>
+                </div>
+
+                <div class="boleto-linha-digitavel">{{ b.linhaDigitavel }}</div>
+
+                @if (b.barras.length) {
+                  <div class="barras" aria-label="Código de barras do boleto">
+                    @for (barra of b.barras; track $index) {
+                      <span class="barra" [class.preta]="barra.preta" [style.width.px]="barra.w"></span>
+                    }
+                  </div>
+                }
+              </div>
+
+              <button
+                type="button"
+                class="btn-copiar"
+                (click)="copiar(dadosMp()?.digitable_line ?? '', 'boleto')"
+              >
+                {{ copiado() === 'boleto' ? '✔ Linha digitável copiada!' : '📋 Copiar linha digitável' }}
+              </button>
+            } @else if (boleto(); as b) {
               <div class="boleto-ficha">
                 <div class="boleto-topo">
                   <strong>Caribe's Gaming Ltda.</strong>
@@ -178,10 +245,11 @@
               <button
                 type="button"
                 class="btn-simular"
+                [class.destaque]="dadosMp()"
                 [disabled]="processandoPagamento()"
                 (click)="simularPagamentoBoleto()"
               >
-                Simular pagamento do boleto
+                {{ dadosMp() ? 'Simular pagamento (ambiente de teste)' : 'Simular pagamento do boleto' }}
               </button>
             </div>
 
@@ -190,8 +258,60 @@
             }
 
             <p class="aviso-simulacao">
-              Ambiente de demonstração: este boleto não é válido e nenhum valor é cobrado.
+              @if (dadosMp()) {
+                Ambiente de teste do Mercado Pago: este boleto foi gerado pelo Mercado Pago, mas numa
+                conta de teste, e não pode ser pago. Use <strong>Simular pagamento</strong> para
+                confirmar.
+              } @else {
+                Ambiente de demonstração: este boleto não é válido e nenhum valor é cobrado.
+              }
             </p>
+          </section>
+        }
+
+        <!-- ============ ETAPA: CARTÃO (Mercado Pago, dentro do site) ============ -->
+        @case ('cartao') {
+          <section class="checkout-form painel-pagamento">
+            <h3>💳 Cartão de Crédito</h3>
+            <p class="painel-sub">
+              Os dados do cartão são digitados num campo seguro do Mercado Pago: eles não passam
+              pelo nosso site.
+            </p>
+
+            @if (carregandoCartao()) {
+              <div class="status-aguardando" role="status">
+                <span class="spinner"></span>
+                Carregando o formulário do Mercado Pago...
+              </div>
+            }
+
+            <div id="mp-cartao" class="mp-cartao"></div>
+
+            @if (erroPagamento()) {
+              <p class="erro-pagamento" role="alert">{{ erroPagamento() }}</p>
+            }
+
+            <div class="cartao-teste">
+              <strong>Ambiente de teste do Mercado Pago</strong>: use este cartão de teste.
+              <ul>
+                <li>Número: <code>{{ cartaoTeste.numero }}</code></li>
+                <li>Validade: <code>{{ cartaoTeste.validade }}</code> · CVV: <code>{{ cartaoTeste.cvv }}</code></li>
+                <li>Nome do titular: <code>{{ cartaoTeste.titular }}</code> (aprova o pagamento)</li>
+                <li>CPF: <code>{{ cartaoTeste.cpf }}</code></li>
+              </ul>
+              Para testar um cartão recusado, use <code>OTHE</code> como nome do titular.
+            </div>
+
+            <div class="painel-acoes">
+              <button
+                type="button"
+                class="btn-secundario"
+                [disabled]="processandoPagamento()"
+                (click)="voltarParaDados()"
+              >
+                ← Trocar forma de pagamento
+              </button>
+            </div>
           </section>
         }
 
@@ -244,7 +364,7 @@
             <h3>2. Forma de Pagamento</h3>
             @if (modo() === 'mercadopago') {
               <p class="aviso-simulacao">
-                O pagamento é feito no site do Mercado Pago. Depois de pagar, você volta para cá.
+                Pagamento processado pelo Mercado Pago (ambiente de teste), aqui mesmo no site.
               </p>
             }
             <div class="metodos-pagamento">

@@ -419,14 +419,16 @@ export class Home implements OnInit, OnDestroy {
   }
 
   private montarHome(): void {
-    const disponiveis = this.catalogo.filter((j) => j.estoque && (j.preco || j.gratis));
     const desconto = (j: JogoCard) => j.preco?.desconto ?? 0;
+    const porDesconto = (lista: JogoCard[]) => [
+      ...lista.filter((j) => desconto(j) > 0).sort((a, b) => desconto(b) - desconto(a)),
+      ...lista.filter((j) => desconto(j) === 0),
+    ];
 
-    const emPromocao = disponiveis
-      .filter((j) => desconto(j) > 0)
-      .sort((a, b) => desconto(b) - desconto(a));
-    const semPromocao = disponiveis.filter((j) => desconto(j) === 0);
-    const ordem = [...emPromocao, ...semPromocao];
+    // Jogos com chave em estoque vêm primeiro; os esgotados só completam os destaques
+    // (com o estoque vazio, a home não fica em branco).
+    const comPreco = this.catalogo.filter((j) => j.preco || j.gratis);
+    const ordem = [...porDesconto(comPreco.filter((j) => j.estoque)), ...porDesconto(comPreco.filter((j) => !j.estoque))];
 
     const destaques = ordem.slice(0, 5);
     const extrasVerticais = ordem.slice(5, 10);
@@ -442,6 +444,7 @@ export class Home implements OnInit, OnDestroy {
       this.paraDestaque(j, (i + 1) % BADGES_DESTAQUE.length),
     );
 
+    const emPromocao = ordem.filter((j) => desconto(j) > 0);
     const baseOfertas = emPromocao.length >= 4 ? emPromocao : ordem;
     const ofertasDisponiveis = baseOfertas.filter((j) => !idsHeroPrimarios.has(j.id));
     this.offerGames = ofertasDisponiveis.slice(0, 12).map((j) => this.paraItem(j));
@@ -456,10 +459,10 @@ export class Home implements OnInit, OnDestroy {
       };
     }
 
-    const poolRanking = disponiveis.filter((j) => !idsHeroPrimarios.has(j.id));
+    const poolRanking = ordem.filter((j) => !idsHeroPrimarios.has(j.id));
     this.topRankingGames = poolRanking.slice(0, 5).map((j) => this.paraItem(j));
 
-    const todosItens = disponiveis.map((j) => this.paraItem(j));
+    const todosItens = ordem.map((j) => this.paraItem(j));
     this.vitrineAlta = todosItens.filter((j) => !idsHeroPrimarios.has(j.id)).slice(0, 10);
     this.vitrineDescontos = [...todosItens]
       .filter((j) => j.discountValue > 0)
