@@ -116,7 +116,8 @@ export function appDetails(params: {
 
 /** /appreviews/:appid — resumo das avaliações da Steam (1 h). */
 export function appReviews(appid: string, params: Record<string, string | undefined>): Promise<unknown> {
-  const url = buildUrl(STORE_URL, `/appreviews/${appid}`, params);
+  // Sem json=1 a Steam devolve uma página HTML em vez de JSON.
+  const url = buildUrl(STORE_URL, `/appreviews/${appid}`, { ...params, json: '1' });
   return cached(url.toString(), 60 * 60_000, () => getJson(url));
 }
 
