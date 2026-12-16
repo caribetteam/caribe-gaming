@@ -50,3 +50,7 @@ Thumbs.db
 *.log
 resp.txt
 repo-parte-*.txt
+
+# Vercel CLI (vercel link)
+.vercel
+.env.local
