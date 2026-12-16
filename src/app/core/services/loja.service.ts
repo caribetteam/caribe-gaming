@@ -37,7 +37,7 @@ export interface CatalogoLoja {
 }
 
 /** Por quanto tempo o catálogo carregado vale nesta aba antes de buscar de novo (ao navegar). */
-export const VALIDADE_CATALOGO_MS = 5 * 60_000;
+export const VALIDADE_CATALOGO_MS = 30_000;
 
 /**
  * Catálogo da loja: UMA requisição para preços, estoque, jogos do admin e modo de pagamento,
@@ -49,6 +49,13 @@ export class LojaService {
   private http = inject(HttpClient);
   private noNavegador = isPlatformBrowser(inject(PLATFORM_ID));
   private cache?: { em: number; valor$: Observable<CatalogoLoja | null> };
+  /** Jogos que o admin tirou de venda (do último catálogo carregado): somem da loja. */
+  private foraDeVenda = new Set<number>();
+
+  /** Para a busca do menu, que é síncrona: jogo fora de venda não aparece. */
+  estaForaDeVenda(appid: number): boolean {
+    return this.foraDeVenda.has(appid);
+  }
 
   /** O catálogo (null = backend fora do ar; as telas usam o plano B). */
   catalogo(): Observable<CatalogoLoja | null> {
@@ -57,7 +64,10 @@ export class LojaService {
 
     const valor$ = this.http.get<CatalogoLoja>(`${environment.backendUrl}/api/catalogo`).pipe(
       // jogos cadastrados no admin entram na vitrine, na busca e nos links
-      tap((catalogo) => adicionarAoCatalogo(catalogo.admin_products.map(paraJogoCatalogo))),
+      tap((catalogo) => {
+        adicionarAoCatalogo(catalogo.admin_products.map(paraJogoCatalogo));
+        this.foraDeVenda = new Set(catalogo.unavailable);
+      }),
       catchError(() => {
         // não guarda a falha: a próxima tela tenta de novo
         if (this.cache?.valor$ === valor$) this.cache = undefined;

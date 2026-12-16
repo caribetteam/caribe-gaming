@@ -229,11 +229,11 @@ export const CATALOGO: JogoCatalogo[] = [
   { appid: 238010, nome: 'Deus Ex: The Fall', plataformas: ['PC'], generos: ['RPG', 'Cyberpunk'], categorias: ['role-playing-rpg'] },
 
   // --- DiRT / GRID / WRC ---
-  { appid: 310560, nome: 'Dirt Rally', plataformas: ['PC'], generos: ['Corrida', 'Simulação'], categorias: ['racing', 'simulation'], estoque:false },
+  { appid: 310560, nome: 'Dirt Rally', plataformas: ['PC'], generos: ['Corrida', 'Simulação'], categorias: ['racing', 'simulation'] },
  // { appid: 254440, nome: 'GRID Autosport', plataformas: ['PC'], generos: ['Corrida'], categorias: ['racing'] },
-  { appid: 703860, nome: 'GRID (2019)', plataformas: ['PC', 'PS'], generos: ['Corrida'], categorias: ['racing'], estoque:false },
-  { appid: 1149560, nome: 'GRID Legends', plataformas: ['PC', 'PS'], generos: ['Corrida'], categorias: ['racing'], estoque:false },
-  { appid: 690790, nome: 'DiRT Rally 2.0', plataformas: ['PC', 'PS'], generos: ['Corrida', 'Simulação'], categorias: ['racing', 'simulation'], estoque:false },
+  { appid: 703860, nome: 'GRID (2019)', plataformas: ['PC', 'PS'], generos: ['Corrida'], categorias: ['racing'] },
+  { appid: 1149560, nome: 'GRID Legends', plataformas: ['PC', 'PS'], generos: ['Corrida'], categorias: ['racing'] },
+  { appid: 690790, nome: 'DiRT Rally 2.0', plataformas: ['PC', 'PS'], generos: ['Corrida', 'Simulação'], categorias: ['racing', 'simulation'] },
 
   // --- Dishonored ---
   { appid: 205100, nome: 'Dishonored', plataformas: ['PC', 'PS'], generos: ['Ação', 'Stealth'], categorias: ['action', 'adventure'] },
@@ -500,7 +500,7 @@ export const CATALOGO: JogoCatalogo[] = [
   { appid: 601430, nome: 'The Evil Within 2', plataformas: ['PC', 'PS'], generos: ['Survival Horror'], categorias: ['action', 'adventure'] },
 
   // --- The Last of Us ---
-  { appid: 1888930, nome: 'The Last of Us Part I', plataformas: ['PC', 'PS'], generos: ['Ação', 'Sobrevivência'], categorias: ['action', 'adventure'], estoque: false },
+  { appid: 1888930, nome: 'The Last of Us Part I', plataformas: ['PC', 'PS'], generos: ['Ação', 'Sobrevivência'], categorias: ['action', 'adventure'] },
   { appid: 2531310, nome: 'The Last of Us Part II Remastered', plataformas: ['PC', 'PS'], generos: ['Ação', 'Sobrevivência'], categorias: ['action', 'adventure'] },
 
   // --- The Legend of Heroes ---

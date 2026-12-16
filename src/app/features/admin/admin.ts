@@ -373,7 +373,7 @@ export class Admin implements OnInit {
         : this.api.atualizarProduto(j.regra.id, { active: true })
       : this.api.criarProduto({ steam_app_id: j.appid, name: j.nome, price_cents_override: null, active: false });
     this.executar(pedido$, () => {
-      this.sucesso.set(j.aVenda ? `${j.nome} saiu da loja (aparece como indisponível).` : `${j.nome} voltou a ser vendido.`);
+      this.sucesso.set(j.aVenda ? `${j.nome} saiu da loja (não aparece mais para o comprador).` : `${j.nome} voltou a ser vendido.`);
       this.carregarJogos();
     });
   }
@@ -394,6 +394,25 @@ export class Admin implements OnInit {
       this.sucesso.set(preco === null ? `${j.nome} agora usa o preço da Steam.` : `Preço de ${j.nome}: ${this.moeda(preco)}.`);
       this.carregarJogos();
     });
+  }
+
+  /** Quantas chaves de teste o botão "Gerar" coloca no campo. */
+  quantidadeChavesTeste = 100;
+
+  /** Preenche o campo com chaves falsas (TESTE-XXXXX-XXXXX-XXXXX) para testes e apresentação. */
+  gerarChavesTeste(): void {
+    const quantidade = Math.floor(Number(this.quantidadeChavesTeste));
+    if (!(quantidade >= 1 && quantidade <= 500)) {
+      this.erro.set('Escolha entre 1 e 500 chaves de teste.');
+      return;
+    }
+    const letras = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bloco = () => {
+      const bytes = crypto.getRandomValues(new Uint8Array(5));
+      return Array.from(bytes, (b) => letras[b % letras.length]).join('');
+    };
+    this.chavesTexto = Array.from({ length: quantidade }, () => `TESTE-${bloco()}-${bloco()}-${bloco()}`).join('\n');
+    this.erro.set(null);
   }
 
   get quantidadeChavesDigitadas(): number {
@@ -417,6 +436,15 @@ export class Admin implements OnInit {
       if (r.alertsSent) partes.push(`${r.alertsSent} cliente(s) avisado(s) por e-mail`);
       this.sucesso.set(partes.join('; ') + '.');
       this.chavesTexto = '';
+      this.carregarJogos();
+    });
+  }
+
+  /** Tira todas as chaves disponíveis: o jogo continua na loja, mas como "Esgotado". */
+  zerarEstoque(j: JogoAdmin): void {
+    if (!confirm(`Zerar o estoque de ${j.nome}? As ${j.disponiveis} chave(s) disponível(is) saem de venda e o jogo aparece como "Esgotado".`)) return;
+    this.executar(this.api.zerarEstoque(String(j.appid)), (r) => {
+      this.sucesso.set(`Estoque de ${j.nome} zerado: ${r.removed} chave(s) retirada(s). O jogo continua na loja como "Esgotado".`);
       this.carregarJogos();
     });
   }

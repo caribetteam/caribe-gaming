@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { HttpTestingController } from '@angular/common/http/testing';
 import { firstValueFrom } from 'rxjs';
 import { JogoCard, DetalhesJogo } from '../models/jogo';
-import { JogosApiService } from './jogos-api.service';
+import { JogoForaDeVendaError, JogosApiService } from './jogos-api.service';
 import { CatalogoLoja } from './loja.service';
 
 function catalogoFalso(parcial: Partial<CatalogoLoja> = {}): CatalogoLoja {
@@ -20,7 +20,7 @@ function catalogoFalso(parcial: Partial<CatalogoLoja> = {}): CatalogoLoja {
 
 const AOE = 221380; // à venda no CATALOGO
 const XCOM = 268500;
-const TLOU = 1888930; // estoque: false no CATALOGO
+const TLOU = 1888930;
 
 const preco = (centavos: number, desconto = 0) => ({
   currency: 'BRL',
@@ -58,8 +58,8 @@ describe('JogosApiService', () => {
 
       const porId = (id: number) => lista.find((j) => j.id === id)!;
       expect(porId(AOE)).toMatchObject({ estoque: true, preco: { atual: 'R$ 49.99', valor: 49.99 } });
-      expect(porId(XCOM).estoque).toBe(false); // desativado no admin
-      expect(porId(TLOU).estoque).toBe(false); // estoque: false no catálogo local
+      expect(lista.some((j) => j.id === XCOM)).toBe(false); // desativado no admin: some da loja
+      expect(porId(TLOU).estoque).toBe(true); // com chave: à venda (o estoque vem só do painel)
       expect(porId(933110).estoque).toBe(false); // sem chave
     });
 
@@ -123,6 +123,16 @@ describe('JogosApiService', () => {
       const jogo$ = firstValueFrom(api.obterJogo(String(AOE)));
       http.expectOne(`/api/jogos/${AOE}`).flush({ details: detalhes, steam_reviews: null, in_stock: false });
       expect(await jogo$).toMatchObject({ estoque: false, semChave: true, avaliacao: null });
+    });
+
+    it('does not show a game the admin took off sale', async () => {
+      const jogo$ = firstValueFrom(api.obterJogo(String(AOE)));
+      http.expectOne(`/api/jogos/${AOE}`).flush({
+        details: { ...detalhes, price_overview: undefined, caribe_indisponivel: true },
+        steam_reviews: null,
+        in_stock: true,
+      });
+      await expect(jogo$).rejects.toBeInstanceOf(JogoForaDeVendaError);
     });
 
     it('reuses the page already loaded', () => {

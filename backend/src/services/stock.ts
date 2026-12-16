@@ -34,8 +34,16 @@ let stockCache: { expires: number; value: Promise<StockSummary> } | undefined;
 
 const summaryRef = () => getDb().collection('stock_summary').doc('current');
 
+/** Quem guarda algo montado a partir do estoque (o catálogo da vitrine) e precisa esquecer. */
+const stockListeners = new Set<() => void>();
+
+export function onStockChange(listener: () => void): void {
+  stockListeners.add(listener);
+}
+
 export function invalidateStock(): void {
   stockCache = undefined;
+  for (const listener of stockListeners) listener();
 }
 
 function toSummary(data: Record<string, unknown> | undefined): StockSummary {
@@ -79,7 +87,8 @@ export async function rebuildStockSummary(log: Logger = logger): Promise<StockSu
     );
   }
   await summaryRef().set(toDoc(summary));
-  invalidateStock();
+  // Só refaz a conta das mesmas chaves: o estoque não mudou, a vitrine montada continua certa.
+  stockCache = undefined;
   log.info('stock summary rebuilt', { products: summary.size });
   return summary;
 }

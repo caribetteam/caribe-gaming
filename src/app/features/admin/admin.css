@@ -286,6 +286,17 @@ button.stat-card {
   width: 8rem;
 }
 
+.gerar-chaves {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.gerar-chaves input {
+  width: 6rem;
+}
+
 .numeros-chaves {
   display: flex;
   gap: 1.25rem;
@@ -701,4 +712,12 @@ code {
   width: auto;
   padding: 0;
   accent-color: #3bafd4;
+}
+
+/* Botões "Tirar da loja" e "Zerar estoque" lado a lado */
+.acoes-venda {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
 }

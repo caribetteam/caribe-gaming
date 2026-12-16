@@ -29,8 +29,16 @@ const log = logger.child({ module: 'catalog' });
 const TTL_MS = 60_000;
 let cache: { expires: number; value: Promise<Map<number, CatalogOverride>> } | undefined;
 
+/** Quem guarda algo montado a partir das regras do admin (o catálogo da vitrine) e precisa esquecer. */
+const overridesListeners = new Set<() => void>();
+
+export function onCatalogOverridesChange(listener: () => void): void {
+  overridesListeners.add(listener);
+}
+
 export function invalidateCatalogOverrides(): void {
   cache = undefined;
+  for (const listener of overridesListeners) listener();
 }
 
 export function catalogOverrides(): Promise<Map<number, CatalogOverride>> {

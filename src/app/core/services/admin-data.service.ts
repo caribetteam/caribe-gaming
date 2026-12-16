@@ -191,6 +191,11 @@ export class AdminDataService {
     });
   }
 
+  /** Zera o estoque: as chaves disponíveis saem de venda (o jogo continua na loja, esgotado). */
+  zerarEstoque(productId: string): Observable<{ removed: number }> {
+    return this.http.delete<{ removed: number }>(`${this.baseUrl}/keys/${productId}`);
+  }
+
   // Usuários
   obterUsuarios(pageToken?: string | null): Observable<{ users: AdminUser[]; nextPageToken: string | null }> {
     return this.http.get<{ users: AdminUser[]; nextPageToken: string | null }>(`${this.baseUrl}/users`, {

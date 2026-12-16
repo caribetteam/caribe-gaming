@@ -515,7 +515,7 @@
 
   <!-- ERRO AO CARREGAR -->
   <div class="estado-erro" *ngIf="erro">
-    <p>Não foi possível carregar este jogo.</p>
+    <p>{{ foraDeVenda ? 'Este jogo não está disponível na loja.' : 'Não foi possível carregar este jogo.' }}</p>
     <button class="btn-voltar" (click)="irParaJogos()">Voltar para os jogos</button>
   </div>
 

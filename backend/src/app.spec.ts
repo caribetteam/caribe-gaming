@@ -704,6 +704,27 @@ describe('backend API', () => {
       expect(stock.body.stock).toEqual([{ product_id: GTA, available: 3, sold: 2, waiting: 0 }]);
     });
 
+    it('lets the admin zero a game stock without deleting the keys (the game stays on sale)', async () => {
+      const response = await request(app).delete(`/api/admin/keys/${GTA}`).set(asUser(ADMIN));
+      expect(response.status).toBe(200);
+      expect(response.body.removed).toBe(4);
+      const keys = db.current.all('key_stock');
+      expect(keys).toHaveLength(4);
+      expect(keys.every(([, key]) => key['status'] === 'removed')).toBe(true);
+      expect((await request(app).get('/api/stock')).body.in_stock).toEqual([]);
+
+      const stock = await request(app).get('/api/admin/keys').set(asUser(ADMIN));
+      expect(stock.body.stock).toEqual([]);
+      // ainda à venda: dá para pedir aviso
+      authState.getUser.mockResolvedValue({ uid: USER, email: 'fulano@example.com' });
+      expect((await request(app).post('/api/stock-alerts').set(asUser()).send({ product_id: GTA })).status).toBe(201);
+    });
+
+    it('only admins can zero the stock', async () => {
+      expect((await request(app).delete(`/api/admin/keys/${GTA}`).set(asUser())).status).toBe(403);
+      expect(db.current.all('key_stock').every(([, key]) => key['status'] === 'available')).toBe(true);
+    });
+
     it('stores a back-in-stock alert once per account and game, on the account e-mail', async () => {
       emptyStock();
       authState.getUser.mockResolvedValue({ uid: USER, email: 'Fulano@Example.com' });
@@ -1225,7 +1246,8 @@ describe('backend API', () => {
       const response = await request(app).get('/api/catalogo'); // sem login
 
       expect(response.status).toBe(200);
-      expect(response.headers['cache-control']).toContain('s-maxage=');
+      expect(response.headers['cache-control']).toBe('no-cache');
+      expect(response.headers['cdn-cache-control']).toContain('s-maxage=');
       expect(response.body.degraded).toBe(false);
       expect(response.body.prices[STOREFRONT_GAME]).toMatchObject({ final: 5000, final_formatted: expect.stringContaining('50,00') });
       expect(response.body.prices['1245620']).toBeUndefined();
@@ -1258,6 +1280,16 @@ describe('backend API', () => {
       expect(steamState.appDetails.mock.calls.length).toBe(steamCallsAfterFirst);
     });
 
+    it('shows a stock change from the admin panel right away, without waiting for the cache', async () => {
+      const before = (await request(app).get('/api/catalogo')).body;
+      expect(before.in_stock).toContain(Number(GTA));
+
+      expect((await request(app).delete(`/api/admin/keys/${GTA}`).set(asUser(ADMIN))).status).toBe(200);
+
+      const after = (await request(app).get('/api/catalogo')).body;
+      expect(after.in_stock).not.toContain(Number(GTA));
+    });
+
     it('keeps the store browsable with the last good data when the Firestore quota is exceeded', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       db.current.seed('products', 'off', { steam_app_id: 1245620, name: 'Elden Ring', active: false });
@@ -1274,7 +1306,7 @@ describe('backend API', () => {
       expect(response.body.in_stock).toEqual(before.in_stock);
       expect(response.body.unavailable).toEqual([1245620]);
       expect(response.body.prices[STOREFRONT_GAME]).toEqual(before.prices[STOREFRONT_GAME]);
-      expect(response.headers['cache-control']).toContain('s-maxage=30');
+      expect(response.headers['cdn-cache-control']).toContain('s-maxage=10');
     });
 
     it('still opens (nobody marked as sold out) when the quota is exceeded on a fresh server', async () => {
@@ -1311,7 +1343,8 @@ describe('backend API', () => {
       const response = await request(app).get(`/api/jogos/${GTA}`);
 
       expect(response.status).toBe(200);
-      expect(response.headers['cache-control']).toContain('s-maxage=');
+      expect(response.headers['cache-control']).toBe('no-cache');
+      expect(response.headers['cdn-cache-control']).toContain('s-maxage=');
       expect(response.body.details).toMatchObject({ name: `Jogo ${GTA}`, price_overview: { final: 5000 } });
       expect(response.body.steam_reviews).toEqual({ total_reviews: 200, total_positive: 180 });
       expect(response.body.in_stock).toBe(true);

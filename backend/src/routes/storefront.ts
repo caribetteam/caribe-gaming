@@ -14,13 +14,11 @@ export const storefrontRouter = Router();
 storefrontRouter.get('/catalogo', async (_request, response, next) => {
   try {
     const catalog = await storefrontCatalog();
+    // O navegador sempre confere (estoque e "fora de venda" mudam pelo painel e têm de aparecer
+    // logo); a CDN da Vercel guarda por pouco tempo para aguentar o tráfego.
     response
-      .set(
-        'Cache-Control',
-        catalog.degraded
-          ? 'public, max-age=30, s-maxage=30'
-          : 'public, max-age=60, s-maxage=120, stale-while-revalidate=600',
-      )
+      .set('Cache-Control', 'no-cache')
+      .set('CDN-Cache-Control', catalog.degraded ? 'public, s-maxage=10' : 'public, s-maxage=15, stale-while-revalidate=30')
       .json(catalog);
   } catch (error) {
     next(error);
@@ -59,7 +57,11 @@ storefrontRouter.get('/jogos/:appid', async (request, response, next) => {
     if (!game) {
       throw new HttpError(404, 'Jogo não encontrado.', 'game_not_found');
     }
-    response.set('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600').json(game);
+    // Traz o estoque do jogo: mesmo cuidado do catálogo (o navegador sempre confere).
+    response
+      .set('Cache-Control', 'no-cache')
+      .set('CDN-Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30')
+      .json(game);
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, 'Jogo inválido.', 'invalid_appid') : error);
   }

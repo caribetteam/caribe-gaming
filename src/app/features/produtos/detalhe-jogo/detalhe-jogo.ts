@@ -3,7 +3,7 @@ import { CommonModule, Location, DOCUMENT, isPlatformBrowser } from '@angular/co
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { take } from 'rxjs';
-import { JogosApiService } from '../../../core/services/jogos-api.service';
+import { JogoForaDeVendaError, JogosApiService } from '../../../core/services/jogos-api.service';
 import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { FavoritosService } from '../../../core/services/favoritos.service';
 import { AuthFacade } from '../../../core/facades/auth.facade';
@@ -39,6 +39,8 @@ export class DetalheJogo implements OnInit, OnDestroy {
   jogo: DetalhesJogo | null = null;
   carregando: boolean = true;
   erro: boolean = false;
+  /** O admin tirou o jogo de venda: mostra "não está na loja" em vez de erro. */
+  foraDeVenda = false;
   emEstoque: boolean = true;
   /** Esgotado por falta de chave (e não por estar fora de venda): mostra o "Avise-me". */
   semChave = false;
@@ -129,6 +131,7 @@ export class DetalheJogo implements OnInit, OnDestroy {
   private resetarEstado(): void {
     this.carregando = true;
     this.erro = false;
+    this.foraDeVenda = false;
     this.jogo = null;
     this.galeriaImagens = [];
     this.capaGaleria = null;
@@ -179,8 +182,9 @@ export class DetalheJogo implements OnInit, OnDestroy {
         this.carregarDlcs(d);
         this.cdr.markForCheck();
       },
-      error: () => {
+      error: (e) => {
         this.erro = true;
+        this.foraDeVenda = e instanceof JogoForaDeVendaError;
         this.carregando = false;
         this.cdr.markForCheck();
       }

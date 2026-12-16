@@ -3,6 +3,7 @@ import { Injectable, inject } from '@angular/core';
 import { Observable, map } from 'rxjs';
 import { CATALOGO, JogoCard, Produto } from '../models/jogo';
 import { JogosApiService } from './jogos-api.service';
+import { LojaService } from './loja.service';
 import { slugDoAppid } from '../utils/slug';
 
 // "acao" encontra "Ação", "sobrevivencia" encontra "Sobrevivência"...
@@ -17,6 +18,7 @@ export interface ResultadoBusca {
 @Injectable({ providedIn: 'root' })
 export class ProdutosService {
   private jogosApi = inject(JogosApiService);
+  private loja = inject(LojaService);
 
   obterProdutos(opts: { q?: string; plataforma?: 'pc' | 'ps'; pagina?: number } = {}): Observable<Produto[]> {
     return this.jogosApi
@@ -33,6 +35,7 @@ export class ProdutosService {
     const achados: { g: (typeof CATALOGO)[number]; pontos: number }[] = [];
 
     for (const g of CATALOGO) {
+      if (this.loja.estaForaDeVenda(g.appid)) continue;
       const nome = semAcento(g.nome);
       let pontos = -1;
       if (nome.startsWith(t)) pontos = 0;

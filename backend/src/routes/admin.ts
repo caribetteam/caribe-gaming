@@ -23,7 +23,7 @@ import {
 } from '../services/order.js';
 import { toPublicReview, type ReviewDoc } from './reviews.js';
 import { setUserRole } from '../services/roles.js';
-import { adjustStock, notifyStockAlerts, stockSummary, waitingAlertsByProduct } from '../services/stock.js';
+import { adjustStock, invalidateStock, notifyStockAlerts, prepareStockUpdate, stockSummary, waitingAlertsByProduct } from '../services/stock.js';
 
 const idSchema = z.string().regex(docIdPattern);
 const roleSchema = z.enum(['customer', 'admin']);
@@ -58,6 +58,8 @@ const keysImportSchema = z.object({
   product_id: z.string().regex(/^\d{1,10}$/),
   codes: z.array(z.string().trim().min(5).max(100)).min(1).max(500),
 });
+
+const productIdSchema = z.string().regex(/^\d{1,10}$/);
 
 const paginationSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -521,6 +523,46 @@ adminRouter.post('/admin/keys', async (request, response, next) => {
     });
   } catch (error) {
     next(error instanceof z.ZodError ? new HttpError(400, zodMessage(error), 'invalid_keys_import') : error);
+  }
+});
+
+/**
+ * Zera o estoque de um jogo: as chaves disponíveis viram `removed` (não são apagadas, para não
+ * perder códigos comprados). O jogo continua na loja, como "Esgotado" e com o "Avise-me".
+ * Em transações, para não disputar a mesma chave com uma venda acontecendo ao mesmo tempo.
+ */
+adminRouter.delete('/admin/keys/:productId', async (request, response, next) => {
+  try {
+    const productId = productIdSchema.parse(request.params['productId']);
+    const db = getDb();
+    const adminId = getAuthenticatedUserId(request);
+    let removed = 0;
+    for (;;) {
+      const count = await runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(
+          db.collection('key_stock').where('product_id', '==', productId).where('status', '==', 'available').limit(400),
+        );
+        const updateStock = await prepareStockUpdate(transaction);
+        const now = nowIso();
+        for (const doc of snapshot.docs) {
+          transaction.update(doc.ref, { status: 'removed', removed_at: now, removed_by: adminId });
+        }
+        updateStock(snapshot.size ? [{ productId, available: -snapshot.size }] : []);
+        return snapshot.size;
+      });
+      removed += count;
+      if (count < 400) break;
+    }
+    if (removed > 0) {
+      invalidateStock();
+      await recordAudit(
+        { actor: adminId, action: 'keys.removed', target_type: 'key_stock', target_id: productId, details: { removed } },
+        request.log,
+      );
+    }
+    response.json({ removed });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new HttpError(400, 'Jogo inválido.', 'invalid_product_id') : error);
   }
 });
 

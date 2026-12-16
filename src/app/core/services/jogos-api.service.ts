@@ -2,7 +2,7 @@ import { Injectable, inject, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { HttpClient, HttpErrorResponse, HttpParams } from '@angular/common/http';
 import { Observable, EMPTY, forkJoin, of, map, catchError, shareReplay, switchMap } from 'rxjs';
-import { CatalogoLoja, LojaService } from './loja.service';
+import { CatalogoLoja, LojaService, VALIDADE_CATALOGO_MS } from './loja.service';
 import { environment } from '../../../environments/environment';
 import { DetalhesJogo, JogoCard, Dlc, CATALOGO } from '../models/jogo';
 
@@ -60,7 +60,7 @@ export class JogosApiService {
   // a tela sai do servidor em estado "carregando" e o navegador busca os dados.
   private noNavegador = isPlatformBrowser(inject(PLATFORM_ID));
 
-  private detalheCache = new Map<number, Observable<DetalhesJogo>>();
+  private detalheCache = new Map<number, { em: number; valor$: Observable<DetalhesJogo> }>();
   private dlcCache = new Map<number, Observable<Dlc[]>>();
   private capaCache = new Map<number, Observable<string | null>>();
   private horizontalCache = new Map<number, Observable<string | null>>();
@@ -127,10 +127,12 @@ export class JogosApiService {
           generos: g.generos,
           categorias: g.categorias,
           gratis: g.gratis === true,
-          // fora de venda pelo admin ou sem chave no estoque: esgotado
-          estoque: g.estoque !== false && !vitrine.indisponiveis.has(g.appid) && vitrine.temChave(g.appid),
+          // sem chave no estoque: esgotado (com "Avise-me")
+          estoque: g.estoque !== false && vitrine.temChave(g.appid),
           preco: formatarPreco(vitrine.precos[g.appid]),
         })).filter((j) => {
+          // fora de venda pelo admin: some da loja
+          if (vitrine.indisponiveis.has(j.id)) return false;
           const okQ = !opts.q || j.nome.toLowerCase().includes(opts.q.toLowerCase());
           const okP =
             !opts.plataforma ||
@@ -241,12 +243,13 @@ export class JogosApiService {
     if (!this.noNavegador) return EMPTY;
 
     const appid = Number(id);
+    // Vale 30 s: a página traz o estoque, que muda pelo painel do admin.
     let cached = this.detalheCache.get(appid);
-    if (!cached) {
-      cached = this.buscarDetalhe(appid).pipe(shareReplay(1));
+    if (!cached || Date.now() - cached.em > VALIDADE_CATALOGO_MS) {
+      cached = { em: Date.now(), valor$: this.buscarDetalhe(appid).pipe(shareReplay(1)) };
       this.detalheCache.set(appid, cached);
     }
-    return cached;
+    return cached.valor$;
   }
 
   // Expansões e DLCs: pega os preços de todos, fica com os mais caros (as expansões)
@@ -323,6 +326,14 @@ export class JogosApiService {
   }
 }
 
+/** O admin tirou o jogo de venda: a página mostra "jogo não está na loja". */
+export class JogoForaDeVendaError extends Error {
+  constructor() {
+    super('jogo fora de venda');
+    this.name = 'JogoForaDeVendaError';
+  }
+}
+
 /** Resposta de GET /api/jogos/:appid. */
 interface JogoDaLoja {
   details: any;
@@ -363,9 +374,13 @@ function paraDetalhes(appid: number, meta: (typeof CATALOGO)[number], jogo: Jogo
     ? { nota: ((q.total_positive / q.total_reviews) * 5).toFixed(1), total: q.total_reviews }
     : null;
 
+  // Fora de venda pelo admin: a página não mostra o jogo para o comprador.
+  if (d.caribe_indisponivel) throw new JogoForaDeVendaError();
+
   const screenshots: string[] = (d.screenshots ?? []).map((s: any) => s.path_full);
   const urlCapa = capaDe(meta);
-  const aVenda = meta.estoque !== false && !d.caribe_indisponivel;
+  // Marcado esgotado no catálogo (estoque: false) ou sem chave: dá para pedir aviso por e-mail.
+  const temChave = meta.estoque !== false && jogo.in_stock !== false;
 
   return {
     id: appid,
@@ -388,8 +403,8 @@ function paraDetalhes(appid: number, meta: (typeof CATALOGO)[number], jogo: Jogo
     },
     gratis: meta.gratis === true || d.is_free === true,
     // in_stock null = estoque desconhecido: não marca como esgotado
-    estoque: aVenda && jogo.in_stock !== false,
-    semChave: aVenda && jogo.in_stock === false,
+    estoque: temChave,
+    semChave: !temChave,
     preco: formatarPreco(d.price_overview),
     avaliacao,
   } as DetalhesJogo;

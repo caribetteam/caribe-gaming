@@ -2,8 +2,8 @@ import { env } from '../config/env.js';
 import { STOREFRONT_APPIDS } from '../data/storefront-appids.js';
 import { appDetails, appReviews } from '../lib/steam.js';
 import { logger, type Logger } from '../lib/logger.js';
-import { catalogOverrides, type CatalogOverride } from './catalog.js';
-import { availableKeysByProduct } from './stock.js';
+import { catalogOverrides, onCatalogOverridesChange, type CatalogOverride } from './catalog.js';
+import { availableKeysByProduct, onStockChange } from './stock.js';
 
 /**
  * Tudo o que a vitrine precisa, montado no backend e servido igual para todos os visitantes
@@ -203,6 +203,11 @@ export async function buildStorefrontCatalog(): Promise<StorefrontCatalog> {
 /** Quanto tempo o catálogo montado vale neste processo (a CDN guarda por mais tempo). */
 export const CATALOG_TTL_MS = 60_000;
 let catalogCache: { expires: number; value: Promise<StorefrontCatalog> } | undefined;
+
+// Mudou o estoque (venda, chaves adicionadas ou zeradas) ou uma regra do admin: a próxima
+// vitrine já sai certa, sem esperar o minuto do cache.
+onStockChange(() => (catalogCache = undefined));
+onCatalogOverridesChange(() => (catalogCache = undefined));
 
 /** Catálogo da vitrine, montado no máximo uma vez por minuto por processo. */
 export function storefrontCatalog(): Promise<StorefrontCatalog> {

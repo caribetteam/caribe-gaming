@@ -385,9 +385,22 @@
                   mas <span class="status-chip" data-status="failed">Esgotado</span>: sem chave, a loja não deixa comprar.
                 }
               </p>
-              <button type="button" class="btn btn-perigo" (click)="alternarVenda(j)" [disabled]="carregando()">Tirar da loja</button>
+              <div class="acoes-venda">
+                <button type="button" class="btn btn-perigo" (click)="alternarVenda(j)" [disabled]="carregando()">Tirar da loja</button>
+                <button
+                  type="button"
+                  class="btn"
+                  (click)="zerarEstoque(j)"
+                  [disabled]="carregando() || !j.disponiveis"
+                  [title]="j.disponiveis ? 'Tira as chaves disponíveis: o jogo fica na loja como Esgotado' : 'Já está sem chaves'"
+                >Zerar estoque</button>
+              </div>
+              <small>
+                <strong>Tirar da loja</strong>: o jogo some para o comprador.
+                <strong>Zerar estoque</strong>: o jogo continua na loja como "Esgotado" e o cliente pode pedir aviso por e-mail.
+              </small>
             } @else {
-              <p><span class="status-chip" data-status="cancelled">Fora de venda</span> A loja mostra o jogo como indisponível.</p>
+              <p><span class="status-chip" data-status="cancelled">Fora de venda</span> O jogo não aparece na loja para o comprador.</p>
               <button type="button" class="btn btn-primario" (click)="alternarVenda(j)" [disabled]="carregando()">Colocar à venda</button>
             }
           </div>
@@ -426,6 +439,11 @@
                 <span class="destaque">🔔 <strong>{{ j.esperando }}</strong> cliente(s) esperando aviso</span>
               }
             </p>
+            <div class="gerar-chaves">
+              <label for="qtd-chaves-teste">Gerar chaves de teste:</label>
+              <input id="qtd-chaves-teste" name="qtdChavesTeste" type="number" min="1" max="500" [(ngModel)]="quantidadeChavesTeste" />
+              <button type="button" class="btn" (click)="gerarChavesTeste()">🎲 Gerar</button>
+            </div>
             <label for="chaves-jogo">Adicionar chaves (cole uma por linha; repetidas são ignoradas)</label>
             <textarea id="chaves-jogo" name="chaves" rows="5" [(ngModel)]="chavesTexto" placeholder="XXXXX-XXXXX-XXXXX"></textarea>
             <small>
