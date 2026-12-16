@@ -3,17 +3,6 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { tap } from 'rxjs';
 import { AuthService } from '../services/auth';
 
-const EMAIL_ADMIN = 'admin@email.com';
-const STORAGE_KEY_USUARIOS = 'admin_usuarios_cadastrados';
-
-interface UsuarioRegistradoStorage {
-  id: string;
-  nome: string;
-  email: string;
-  perfil: 'Administrador' | 'Usuário';
-  ativo: boolean;
-}
-
 @Injectable({
   providedIn: 'root',
 })
@@ -27,7 +16,7 @@ export class AuthFacade {
     return !!this.usuarioAtual();
   }
 
-  ehAdmin = computed(() => this.usuarioAtual()?.email?.toLowerCase() === EMAIL_ADMIN.toLowerCase());
+  ehAdmin = toSignal(this.authService.ehAdmin$, { initialValue: false });
 
   nomeExibicao = computed(() => {
     const usuario = this.usuarioAtual();

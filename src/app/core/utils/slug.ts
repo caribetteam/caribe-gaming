@@ -17,10 +17,11 @@ export function slugify(nome: string): string {
 
 let porAppid: Map<number, string> | null = null;
 let porSlug: Map<string, number> | null = null;
+let montadoCom = 0; // tamanho do CATALOGO quando os mapas foram montados
 
-// monta os dois mapas uma única vez
+// monta os dois mapas; refaz se o CATALOGO cresceu (jogos do admin chegam depois)
 function montar(): void {
-  if (porAppid && porSlug) return;
+  if (porAppid && porSlug && montadoCom === CATALOGO.length) return;
   const a = new Map<number, string>();
   const s = new Map<string, number>();
 
@@ -34,6 +35,7 @@ function montar(): void {
 
   porAppid = a;
   porSlug = s;
+  montadoCom = CATALOGO.length;
 }
 
 /** appid -> "nome-do-jogo". Se não achar no catálogo, devolve o próprio número. */

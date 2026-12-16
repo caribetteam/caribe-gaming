@@ -755,3 +755,130 @@
     gap: 12px;
   }
 }
+/* ---------- chaves no fim da compra ---------- */
+.sucesso-chaves {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 18px 0;
+  text-align: left;
+}
+
+.chave-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.chave-jogo {
+  flex: 1 1 100%;
+  font-weight: 600;
+}
+
+.chave-codigo {
+  font-family: 'Courier New', monospace;
+  font-size: 0.95rem;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.4);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: copy;
+}
+
+.chave-pendente {
+  font-size: 0.85rem;
+  opacity: 0.75;
+}
+
+.aviso-pagamento {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 193, 7, 0.12);
+  color: #ffd54f;
+  font-size: 0.9rem;
+}
+
+/* ---------- Mercado Pago (Checkout Transparente, conta de teste) ---------- */
+.qr-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+a.btn-copiar {
+  display: block;
+  box-sizing: border-box;
+  text-align: center;
+  text-decoration: none;
+}
+
+.painel-acoes > .btn-copiar {
+  flex: 1 1 200px;
+  width: auto;
+  margin-top: 0;
+}
+
+.mp-cartao {
+  min-height: 120px;
+  margin: 12px 0;
+}
+
+.cartao-teste {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px dashed rgba(244, 201, 93, 0.45);
+  border-radius: 10px;
+  background: rgba(244, 201, 93, 0.06);
+  color: #cbd5e1;
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.cartao-teste strong {
+  color: var(--gold, #f4c95d);
+}
+
+.cartao-teste ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.cartao-teste code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #081321;
+  color: var(--cyan, #3bafd4);
+  font-size: 0.85em;
+}
+
+/* Pix/boleto de teste: deixar claro que é para clicar em "Simular pagamento" */
+.status-teste {
+  margin-top: 20px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(59, 175, 212, 0.1);
+  border: 1px solid rgba(59, 175, 212, 0.45);
+  color: #cbd5e1;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.status-teste strong {
+  color: var(--cyan, #3bafd4);
+}
+
+.btn-simular.destaque {
+  order: -1;
+  flex: 1 1 100%;
+  padding: 14px 18px;
+  font-size: 1rem;
+  box-shadow: 0 6px 18px rgba(59, 175, 212, 0.35);
+}

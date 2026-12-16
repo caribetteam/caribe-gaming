@@ -334,18 +334,158 @@ button:disabled {
   color: #5fd8ea;
 }
 
-@media (max-width: 480px) {
-  .tela-perfil {
-    padding: 16px;
-    padding-top: 100px;
-  }
+/* ---------- Meus pedidos ---------- */
+.tela-perfil {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 24px;
+}
 
-  .card-perfil {
-    padding: 2rem 1.35rem 1.6rem;
-    border-radius: 18px;
-  }
+.card-pedidos {
+  max-width: 560px;
+  width: 100%;
+  text-align: left;
+}
 
-  .confirmacao-acoes {
-    flex-direction: column;
-  }
+.pedidos-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.pedidos-topo h2 {
+  margin: 0;
+  color: #fff;
+  font-family: 'Baloo 2', sans-serif;
+}
+
+.btn-atualizar {
+  width: auto;
+  padding: 6px 14px;
+  font-size: 0.85rem;
+}
+
+.pedidos-vazio {
+  color: #9db3c4;
+}
+
+.pedidos-vazio a,
+.link-pagar {
+  color: #5fd8ea;
+}
+
+.lista-pedidos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pedido {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.pedido.aberto {
+  border-color: rgba(95, 216, 234, 0.4);
+}
+
+.pedido-cabecalho {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: #eaf6fb;
+}
+
+.pedido-cabecalho:focus-visible {
+  outline: 2px solid #5fd8ea;
+  border-radius: 10px;
+}
+
+.pedido-numero {
+  font-weight: 600;
+}
+
+.pedido-data {
+  color: #9db3c4;
+  font-size: 0.85rem;
+  text-align: right;
+}
+
+.pedido-total {
+  text-align: right;
+}
+
+.status {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: rgba(255, 255, 255, 0.1);
+  color: #eaf6fb;
+}
+
+.status[data-status='paid'],
+.status[data-status='completed'] {
+  background: rgba(74, 222, 128, 0.15);
+  color: #4ade80;
+}
+
+.status[data-status='payment_pending'],
+.status[data-status='pending'] {
+  background: rgba(242, 185, 66, 0.15);
+  color: #f2b942;
+}
+
+.status[data-status='failed'],
+.status[data-status='cancelled'] {
+  background: rgba(239, 65, 87, 0.15);
+  color: #ef4157;
+}
+
+.pedido-itens {
+  padding: 0 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pedido-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: #eaf6fb;
+}
+
+.item-nome {
+  flex: 1 1 100%;
+  font-size: 0.9rem;
+}
+
+.chave {
+  width: auto;
+  padding: 3px 10px;
+  font-family: 'Courier New', monospace;
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  background: transparent;
+  border: 1px dashed rgba(95, 216, 234, 0.6);
+  color: #eaf6fb;
+  cursor: copy;
+}
+
+.sem-chave {
+  font-size: 0.8rem;
+  color: #9db3c4;
 }

@@ -1,4 +1,3 @@
-
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
@@ -6,29 +5,30 @@
       "root": ".",
       "framework": "angular"
     },
-    "mp-backend": {
-      "root": "server/mp-backend",
-      "framework": "express"
+    "backend": {
+      "root": "backend",
+      "framework": "express",
+      "buildCommand": "npm run typecheck"
     }
   },
   "rewrites": [
-    { "source": 
-      "/steam/:path*", 
-      "destination": "https://store.steampowered.com/:path*" 
-    },
-    { "source": 
-      "/webapi/:path*", 
-      "destination": "https://api.steampowered.com/:path*" 
-    },
-    {
-      "source": "/steam/:path*",
-      "destination": "https://store.steampowered.com/:path*"
-    },
     {
       "source": "/api/(.*)",
       "destination": {
-        "service": "mp-backend"
+        "service": "backend"
       }
+    },
+    {
+      "source": "/steam/api/appdetails",
+      "destination": "https://store.steampowered.com/api/appdetails"
+    },
+    {
+      "source": "/steam/appreviews/:appid(\\d{1,10})",
+      "destination": "https://store.steampowered.com/appreviews/:appid"
+    },
+    {
+      "source": "/webapi/IStoreBrowseService/GetItems/v1/",
+      "destination": "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
     },
     {
       "source": "/(.*)",

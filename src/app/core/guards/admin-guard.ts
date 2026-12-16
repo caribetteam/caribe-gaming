@@ -1,24 +1,14 @@
 import { inject } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
-import { Auth, authState } from '@angular/fire/auth';
 import { map, take } from 'rxjs';
-
-const EMAIL_ADMIN = 'admin@email.com';
+import { AuthService } from '../services/auth';
 
 export const adminGuard: CanActivateFn = () => {
-  const auth = inject(Auth);
+  const authService = inject(AuthService);
   const router = inject(Router);
 
-  return authState(auth).pipe(
+  return authService.ehAdmin$.pipe(
     take(1),
-    map((usuario) => {
-      if (!usuario) {
-        return router.createUrlTree(['/login']);
-      }
-      if (usuario.email?.toLowerCase() === EMAIL_ADMIN.toLowerCase()) {
-        return true;
-      }
-      return router.createUrlTree(['/']);
-    }),
+    map((ehAdmin) => (ehAdmin ? true : router.createUrlTree(['/']))),
   );
 };

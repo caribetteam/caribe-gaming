@@ -124,4 +124,62 @@
 
     <a routerLink="/" class="link-voltar">← Voltar para a Home</a>
   </div>
+
+  <section class="card-perfil card-pedidos" aria-labelledby="titulo-pedidos">
+    <div class="pedidos-topo">
+      <h2 id="titulo-pedidos">Meus pedidos</h2>
+      <button type="button" class="btn-atualizar" (click)="carregarPedidos()" [disabled]="carregandoPedidos()">
+        {{ carregandoPedidos() ? 'Atualizando...' : 'Atualizar' }}
+      </button>
+    </div>
+
+    @if (erroPedidos()) {
+      <p class="erro-geral" role="alert">{{ erroPedidos() }}</p>
+    }
+
+    @if (!carregandoPedidos() && !erroPedidos() && pedidos().length === 0) {
+      <p class="pedidos-vazio">Você ainda não fez nenhum pedido. <a routerLink="/jogos">Ver jogos</a></p>
+    }
+
+    <ul class="lista-pedidos">
+      @for (p of pedidos(); track p.id) {
+        <li class="pedido" [class.aberto]="pedidoAberto() === p.id">
+          <button type="button" class="pedido-cabecalho" (click)="alternarPedido(p.id)" [attr.aria-expanded]="pedidoAberto() === p.id">
+            <span class="pedido-numero">{{ p.order_number }}</span>
+            <span class="pedido-data">{{ data(p.created_at) }}</span>
+            <span class="status" [attr.data-status]="p.status">{{ nomeStatus(p.status) }}</span>
+            <strong class="pedido-total">{{ moeda(p.total_cents) }}</strong>
+          </button>
+
+          @if (pedidoAberto() === p.id) {
+            <div class="pedido-itens">
+              @for (item of p.items; track item.product_id) {
+                <div class="pedido-item">
+                  <span class="item-nome">{{ item.quantity }}× {{ item.name }}</span>
+                  @for (chave of item.activation_keys; track chave) {
+                    <button type="button" class="chave" (click)="copiarChave(chave)" title="Copiar chave">
+                      {{ chaveCopiada() === chave ? '✔ Copiada' : chave }}
+                    </button>
+                  } @empty {
+                    <span class="sem-chave">
+                      {{
+                        p.keys_pending
+                          ? 'Aguardando chave: o estoque acabou durante a compra. Enviaremos por e-mail assim que chegar.'
+                          : p.status === 'paid' || p.status === 'completed'
+                            ? 'Chave sendo preparada...'
+                            : 'A chave aparece aqui depois do pagamento.'
+                      }}
+                    </span>
+                  }
+                </div>
+              }
+              @if (p.status === 'payment_pending' && p.payment_url) {
+                <a class="link-pagar" [href]="p.payment_url">Concluir pagamento no Mercado Pago</a>
+              }
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  </section>
 </div>
