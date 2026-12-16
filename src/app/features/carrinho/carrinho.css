@@ -990,3 +990,8 @@
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+.btn-quantidade:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}

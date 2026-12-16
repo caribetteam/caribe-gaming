@@ -90,15 +90,7 @@ describe('Carrinho', () => {
   it('deve levar o usuário para o checkout ao clicar em Finalizar compra', async () => {
     const router = TestBed.inject(Router);
 
-    /*
-     * O botão REAL do seu carrinho usa:
-     *
-     * class="btn-acao btn-primary"
-     *
-     * Por isso não usamos .btn-finalizar.
-     */
-
-    const botao = fixture.nativeElement.querySelector('.btn-acao.btn-primary') as HTMLButtonElement;
+    const botao = fixture.nativeElement.querySelector('.btn-finalizar') as HTMLButtonElement;
 
     expect(botao).toBeTruthy();
 
