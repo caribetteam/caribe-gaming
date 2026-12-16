@@ -7,10 +7,22 @@ import { docIdPattern, nowIso } from '../config/firestore-utils.js';
 import { recordAudit } from '../lib/audit.js';
 import { logger, type Logger } from '../lib/logger.js';
 import { HttpError } from '../middleware/error-handler.js';
-import { gerarChaveDemonstracao, gerarNumeroPedido } from '../utils/generator.js';
+import { gerarNumeroPedido } from '../utils/generator.js';
 import { priceProduct } from './catalog.js';
 import { isEmailConfigured, sendOrderEmail } from './email.js';
-import { MercadoPagoService, mapPaymentStatus, type MercadoPagoPayment } from './mercadopago.js';
+import { assertInStock, invalidateStock, prepareStockUpdate } from './stock.js';
+import {
+  MercadoPagoService,
+  cardRejectionMessage,
+  mapMpOrderStatus,
+  mapPaymentStatus,
+  orderPayment,
+  paymentInstructions,
+  type CardPaymentInput,
+  type MercadoPagoOrder,
+  type MercadoPagoPayment,
+  type PaymentInstructions,
+} from './mercadopago.js';
 
 // Preços enviados pelo cliente são ignorados: o total é sempre recalculado no servidor.
 export const createOrderSchema = z.object({
@@ -56,8 +68,10 @@ export interface OrderItem {
   unit_price_cents: number;
   /** Preenchidas só depois do pagamento. */
   activation_keys: string[];
-  /** Quantas chaves foram geradas por falta de estoque (demonstração). */
+  /** Pedidos antigos: chaves inventadas por falta de estoque (o sistema não gera mais). */
   demo_keys?: number;
+  /** Chaves pagas que ainda faltam entregar (o estoque acabou entre o pedido e o pagamento). */
+  pending_keys?: number;
 }
 
 export interface OrderDoc {
@@ -71,12 +85,20 @@ export interface OrderDoc {
   customer_name: string;
   customer_email: string;
   items: OrderItem[];
+  /** Checkout Pro (fluxo antigo, por redirecionamento). Pedidos novos não usam. */
   mp_preference_id: string | null;
+  /** Order na API de Orders do Mercado Pago (Checkout Transparente). */
+  mp_order_id?: string | null;
   mp_payment_id: string | null;
   mp_payment_status: string | null;
   payment_url: string | null;
+  /** QR code do Pix / linha digitável do boleto, gerados pelo Mercado Pago. */
+  payment_data?: PaymentInstructions | null;
   paid_at?: string;
+  /** Todas as chaves entregues. Enquanto faltar alguma, fica vazio e keys_pending_products diz quais. */
   keys_assigned_at?: string;
+  /** Jogos com chave paga e ainda não entregue; ao importar chaves, o pedido é completado. */
+  keys_pending_products?: string[];
   email_sent_at?: string;
   email_error?: string | null;
   cancel_reason?: string;
@@ -94,9 +116,13 @@ export interface OrderView {
   payment_mode: PaymentMode;
   payment_url: string | null;
   mp_payment_id: string | null;
+  /** Pix/boleto do Mercado Pago enquanto o pagamento está pendente. */
+  payment_data: PaymentInstructions | null;
   created_at: string;
   paid_at: string | null;
   email_sent: boolean;
+  /** Pago, mas aguardando chave (o estoque acabou). As chaves chegam por e-mail. */
+  keys_pending: boolean;
   items: {
     product_id: string;
     name: string;
@@ -118,9 +144,11 @@ export function toOrderView(id: string, order: OrderDoc): OrderView {
     payment_mode: order.payment_mode ?? 'mercadopago',
     payment_url: order.payment_url ?? null,
     mp_payment_id: order.mp_payment_id ?? null,
+    payment_data: order.status === 'payment_pending' ? (order.payment_data ?? null) : null,
     created_at: order.created_at,
     paid_at: order.paid_at ?? null,
     email_sent: Boolean(order.email_sent_at),
+    keys_pending: (order.keys_pending_products ?? []).length > 0,
     items: (order.items ?? []).map((item) => ({
       product_id: item.product_id,
       name: item.name,
@@ -188,6 +216,9 @@ export async function createOrder(
     });
   }
 
+  // Sem chave em estoque, o jogo não é vendido (o site mostra "Esgotado").
+  await assertInStock(items);
+
   const totalCents = items.reduce((sum, item) => sum + item.unit_price_cents * item.quantity, 0);
   const paymentMode: PaymentMode = totalCents === 0 ? 'free' : env.paymentsMode;
 
@@ -243,31 +274,34 @@ export async function createOrder(
     return toOrderView(orderId, { ...order, ...changes });
   }
 
-  try {
-    const preference = await mercadoPago.createPreference({
-      orderId,
-      orderNumber: order.order_number,
-      paymentMethod: input.paymentMethod,
-      payer: input.customer,
-      // Itens gratuitos não passam pelo gateway (o Mercado Pago recusa preço 0).
-      items: items
-        .filter((item) => item.unit_price_cents > 0)
-        .map((item) => ({
-          id: item.product_id,
-          title: item.name,
-          quantity: item.quantity,
-          unitPriceCents: item.unit_price_cents,
-        })),
-    });
+  // Cartão: o site tokeniza o cartão e chama POST /orders/:id/card-payment em seguida.
+  if (input.paymentMethod === 'cartao') {
+    const changes = { status: 'payment_pending' as const, updated_at: nowIso() };
+    await orderRef.update(changes);
+    orderLog.info('order awaiting card payment');
+    return toOrderView(orderId, { ...order, ...changes });
+  }
 
+  // Pix e boleto: o Mercado Pago gera o QR code / boleto agora.
+  try {
+    const mpOrder = await mercadoPago.createOrder({
+      orderId,
+      totalCents,
+      paymentMethod: input.paymentMethod,
+    });
+    const instructions = paymentInstructions(mpOrder);
+    const payment = orderPayment(mpOrder);
     const changes = {
       status: 'payment_pending' as const,
-      mp_preference_id: preference.id,
-      payment_url: mercadoPago.checkoutUrl(preference),
+      mp_order_id: mpOrder.id,
+      mp_payment_id: payment?.id ?? null,
+      mp_payment_status: payment?.status_detail ?? mpOrder.status,
+      payment_data: instructions,
+      payment_url: instructions?.ticket_url ?? null,
       updated_at: nowIso(),
     };
     await orderRef.update(changes);
-    orderLog.info('order awaiting payment', { preferenceId: preference.id });
+    orderLog.info('order awaiting payment', { mpOrderId: mpOrder.id, mpStatus: mpOrder.status });
     return toOrderView(orderId, { ...order, ...changes });
   } catch (error) {
     await orderRef.update({ status: 'failed', updated_at: nowIso() }).catch(() => undefined);
@@ -332,8 +366,10 @@ export async function markOrderPaid(
 }
 
 /**
- * Atribui as chaves (estoque em `key_stock`; sem estoque, gera chave de demonstração)
- * e envia o e-mail. Idempotente: pedidos que já receberam chaves não são alterados.
+ * Atribui as chaves do estoque (`key_stock`) e envia o e-mail. Nunca inventa chave: se o
+ * estoque acabou entre o pedido e o pagamento, entrega o que tem, marca o que falta em
+ * `pending_keys` e completa o pedido quando o admin importar chaves (ver fulfillPendingOrders).
+ * Idempotente: pode ser chamada de novo, só preenche o que ainda falta.
  */
 export async function fulfillOrder(orderId: string, log: Logger = logger): Promise<void> {
   const db = getDb();
@@ -350,49 +386,74 @@ export async function fulfillOrder(orderId: string, log: Logger = logger): Promi
     // Leituras primeiro (regra das transações do Firestore), depois as escritas.
     const stockPerItem: QueryDocumentSnapshot[][] = [];
     for (const item of order.items) {
+      const missing = item.quantity - (item.activation_keys ?? []).length;
+      if (missing <= 0) {
+        stockPerItem.push([]);
+        continue;
+      }
       const stock = await transaction.get(
         db
           .collection('key_stock')
           .where('product_id', '==', item.product_id)
           .where('status', '==', 'available')
-          .limit(item.quantity),
+          .limit(missing),
       );
       stockPerItem.push(stock.docs);
     }
+    const updateStock = await prepareStockUpdate(transaction);
 
     const now = nowIso();
-    const items = order.items.map((item, index) => {
+    updateStock(
+      order.items
+        .map((item, index) => ({ productId: item.product_id, sold: stockPerItem[index]?.length ?? 0 }))
+        .filter((delta) => delta.sold > 0)
+        .map((delta) => ({ ...delta, available: -delta.sold })),
+    );
+    const items: OrderItem[] = order.items.map((item, index) => {
       const docs = stockPerItem[index] ?? [];
       for (const doc of docs) {
         transaction.update(doc.ref, { status: 'sold', order_id: orderId, sold_at: now });
       }
-      const realKeys = docs.map((doc) => String(doc.get('code')));
-      const demoCount = item.quantity - realKeys.length;
-      return {
-        ...item,
-        activation_keys: [...realKeys, ...Array.from({ length: demoCount }, () => gerarChaveDemonstracao())],
-        demo_keys: demoCount,
-      };
+      const keys = [...(item.activation_keys ?? []), ...docs.map((doc) => String(doc.get('code')))];
+      const { pending_keys: _old, ...rest } = item;
+      const pending = item.quantity - keys.length;
+      return { ...rest, activation_keys: keys, ...(pending > 0 ? { pending_keys: pending } : {}) };
     });
 
-    transaction.update(ref, { items, keys_assigned_at: now, updated_at: now });
-    return { ...order, items };
+    const pendingProducts = items.filter((item) => (item.pending_keys ?? 0) > 0).map((item) => item.product_id);
+    const complete = pendingProducts.length === 0;
+    transaction.update(ref, {
+      items,
+      keys_pending_products: pendingProducts,
+      ...(complete ? { keys_assigned_at: now } : {}),
+      updated_at: now,
+    });
+    return { order: { ...order, items }, complete, pendingProducts };
   });
 
   if (!assigned) return;
+  invalidateStock();
 
-  const demoKeys = assigned.items.reduce((sum, item) => sum + (item.demo_keys ?? 0), 0);
-  fulfillLog.info('order keys assigned', {
-    keys: assigned.items.reduce((sum, item) => sum + item.quantity, 0),
-    demoKeys,
-  });
-  if (demoKeys > 0) {
-    fulfillLog.warn('key stock empty: demo keys generated', {
-      products: assigned.items.filter((item) => (item.demo_keys ?? 0) > 0).map((item) => item.product_id),
-    });
+  if (!assigned.complete) {
+    fulfillLog.warn('order paid without enough keys: waiting for stock', { products: assigned.pendingProducts });
+    return;
   }
+  fulfillLog.info('order keys assigned', {
+    keys: assigned.order.items.reduce((sum, item) => sum + item.quantity, 0),
+  });
+  await deliverOrderEmail(orderId, assigned.order, fulfillLog);
+}
 
-  await deliverOrderEmail(orderId, assigned, fulfillLog);
+/** Depois de importar chaves de um jogo: completa os pedidos pagos que esperavam por elas. */
+export async function fulfillPendingOrders(productId: string, log: Logger = logger): Promise<number> {
+  const snapshot = await ordersCollection().where('keys_pending_products', 'array-contains', productId).get();
+  const waiting = snapshot.docs.sort((a, b) => String(a.get('paid_at')).localeCompare(String(b.get('paid_at'))));
+  let completed = 0;
+  for (const doc of waiting) {
+    await fulfillOrder(doc.id, log);
+    if ((await getOrderDoc(doc.id))?.keys_assigned_at) completed++;
+  }
+  return completed;
 }
 
 /** Envia (ou reenvia) o e-mail com as chaves e registra o resultado no pedido. */
@@ -541,8 +602,188 @@ async function applyPayment(payment: MercadoPagoPayment, log: Logger): Promise<R
   }
 }
 
-/** Busca no Mercado Pago os pagamentos do pedido e aplica o mais recente (botão do admin). */
+/**
+ * Aplica uma order do Mercado Pago (API de Orders) ao pedido ligado a ela pelo
+ * external_reference. Idempotente: repetir não muda nada.
+ */
+async function applyMpOrder(mpOrder: MercadoPagoOrder, log: Logger): Promise<ReconcileResult | null> {
+  const orderId = String(mpOrder.external_reference ?? '');
+  const payment = orderPayment(mpOrder);
+  const payLog = log.child({ mpOrderId: mpOrder.id, orderId, mpStatus: mpOrder.status });
+
+  if (!docIdPattern.test(orderId)) {
+    payLog.warn('mercadopago order without order reference ignored');
+    return null;
+  }
+
+  const orderRef = ordersCollection().doc(orderId);
+  const result = await getDb().runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(orderRef);
+    if (!snapshot.exists) {
+      return { kind: 'not_found' as const };
+    }
+    const order = snapshot.data() as OrderDoc;
+
+    if (Math.round(Number(mpOrder.total_amount) * 100) !== order.total_cents) {
+      return { kind: 'amount_mismatch' as const, expected: order.total_cents };
+    }
+
+    const nextStatus = mapMpOrderStatus(mpOrder.status);
+    if (!nextStatus || orderRank(nextStatus) <= orderRank(order.status)) {
+      return { kind: 'unchanged' as const, status: order.status };
+    }
+
+    const now = nowIso();
+    transaction.update(orderRef, {
+      status: nextStatus,
+      mp_order_id: mpOrder.id,
+      mp_payment_id: payment?.id ?? order.mp_payment_id ?? null,
+      mp_payment_status: payment?.status_detail ?? mpOrder.status,
+      updated_at: now,
+      ...(nextStatus === 'paid' ? { paid_at: now } : {}),
+    });
+    return { kind: 'updated' as const, from: order.status, status: nextStatus };
+  });
+
+  switch (result.kind) {
+    case 'not_found':
+      payLog.warn('mercadopago order references unknown order');
+      return null;
+    case 'amount_mismatch':
+      payLog.error('mercadopago order amount does not match order total', {
+        paidCents: Math.round(Number(mpOrder.total_amount) * 100),
+        expectedCents: result.expected,
+      });
+      return null;
+    case 'unchanged':
+      if (PAID_STATUSES.includes(result.status)) {
+        await fulfillOrder(orderId, payLog); // garante a entrega se ela falhou antes
+      }
+      return { orderId, status: result.status, changed: false };
+    case 'updated':
+      payLog.info('order status updated from mercadopago order', { from: result.from, to: result.status });
+      await recordAudit(
+        {
+          actor: 'mercadopago',
+          action: `order.${result.status}`,
+          target_type: 'order',
+          target_id: orderId,
+          details: { from: result.from, mpOrderId: mpOrder.id, mpStatus: mpOrder.status },
+        },
+        payLog,
+      );
+      if (result.status === 'paid') {
+        await fulfillOrder(orderId, payLog);
+      }
+      return { orderId, status: result.status, changed: true };
+  }
+}
+
+/** Consulta uma order do Mercado Pago pelo id dela (webhook `order`) e aplica ao pedido. */
+export async function reconcileMpOrder(mpOrderId: string, log: Logger = logger): Promise<ReconcileResult | null> {
+  return applyMpOrder(await new MercadoPagoService().getOrder(mpOrderId), log);
+}
+
+/**
+ * Pedido ainda pendente com cobrança no Mercado Pago: consulta a order lá e atualiza.
+ * É o que o site usa para saber se o Pix/boleto foi pago (o webhook não chega em localhost).
+ */
+export async function refreshPendingPayment(orderId: string, log: Logger = logger): Promise<void> {
+  const order = await getOrderDoc(orderId);
+  if (!order?.mp_order_id || order.status !== 'payment_pending' || env.paymentsMode !== 'mercadopago') {
+    return;
+  }
+  await reconcileMpOrder(order.mp_order_id, log);
+}
+
+/** Paga o pedido com o cartão tokenizado no site. Cartão recusado: o pedido continua pendente. */
+export async function payOrderWithCard(
+  userId: string,
+  orderId: string,
+  card: CardPaymentInput,
+  log: Logger = logger,
+): Promise<OrderView> {
+  const order = await getOrderDoc(orderId);
+  if (!order || order.user_id !== userId) {
+    throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+  }
+  if (PAID_STATUSES.includes(order.status)) {
+    return toOrderView(orderId, order);
+  }
+  if (order.payment_mode !== 'mercadopago' || order.payment_method !== 'cartao') {
+    throw new HttpError(409, 'Este pedido não é pago com cartão.', 'order_not_card');
+  }
+  if (order.status !== 'payment_pending') {
+    throw new HttpError(409, 'Este pedido não pode mais ser pago.', 'order_not_payable');
+  }
+
+  // O estoque pode ter acabado desde que o pedido foi criado: não cobra sem chave.
+  await assertInStock(order.items);
+
+  const cardLog = log.child({ orderId, userId });
+  const mpOrder = await new MercadoPagoService().createOrder({
+    orderId,
+    totalCents: order.total_cents,
+    paymentMethod: 'cartao',
+    card,
+  });
+  const payment = orderPayment(mpOrder);
+
+  if (mapMpOrderStatus(mpOrder.status) === 'failed') {
+    // Recusado: registra o motivo, mas deixa o pedido pendente para tentar outro cartão.
+    await ordersCollection()
+      .doc(orderId)
+      .update({ mp_payment_status: payment?.status_detail ?? mpOrder.status, updated_at: nowIso() });
+    cardLog.warn('card payment rejected', { mpOrderId: mpOrder.id, statusDetail: payment?.status_detail });
+    throw new HttpError(402, cardRejectionMessage(payment?.status_detail), 'card_rejected');
+  }
+
+  await applyMpOrder(mpOrder, cardLog);
+  return (await getOrderView(orderId))!;
+}
+
+/**
+ * Conta de teste do Mercado Pago: o Pix e o boleto de teste não têm como ser pagos de
+ * verdade. Este botão do site faz o papel do banco e confirma o pagamento.
+ */
+export async function simulateTestPayment(userId: string, orderId: string, log: Logger = logger): Promise<OrderView> {
+  if (env.paymentsMode !== 'mercadopago') {
+    throw new HttpError(409, 'Pagamentos estão em modo demo.', 'simulation_unavailable');
+  }
+  const order = await getOrderDoc(orderId);
+  if (!order || order.user_id !== userId) {
+    throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+  }
+  if (PAID_STATUSES.includes(order.status)) {
+    return toOrderView(orderId, order);
+  }
+  if (order.payment_method === 'cartao' || !order.mp_order_id) {
+    throw new HttpError(409, 'Só Pix e boleto do Mercado Pago podem ser simulados.', 'simulation_not_allowed');
+  }
+  if (order.status !== 'payment_pending') {
+    throw new HttpError(409, 'Este pedido não pode mais ser pago.', 'order_not_payable');
+  }
+  // Só com a conta de teste: com uma conta real, o pagamento tem que ser de verdade.
+  await new MercadoPagoService().ensureTestAccount();
+
+  await markOrderPaid(
+    orderId,
+    {
+      actor: userId,
+      reason: 'Pagamento simulado (Mercado Pago, conta de teste)',
+      ...(order.mp_payment_id ? { paymentId: order.mp_payment_id } : {}),
+    },
+    log,
+  );
+  return (await getOrderView(orderId))!;
+}
+
+/** Busca no Mercado Pago a cobrança do pedido e aplica o status (botão do admin). */
 export async function reconcileOrder(orderId: string, log: Logger = logger): Promise<ReconcileResult | null> {
+  const doc = await getOrderDoc(orderId);
+  if (doc?.mp_order_id) {
+    return reconcileMpOrder(doc.mp_order_id, log);
+  }
   const payments = await new MercadoPagoService().searchPaymentsByOrder(orderId);
   const best = payments.find((payment) => payment.status === 'approved') ?? payments[0];
   if (!best) {

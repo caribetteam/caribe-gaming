@@ -102,3 +102,46 @@ export async function sendOrderEmail(email: OrderEmail, log: Logger = logger): P
   }
   log.info('order email sent', { orderNumber: email.orderNumber, durationMs });
 }
+
+/** Modelo do aviso "voltou ao estoque" configurado (EMAILJS_STOCK_TEMPLATE_ID). */
+export function isStockEmailConfigured(): boolean {
+  const { serviceId, stockTemplateId, publicKey } = env.emailjs;
+  return Boolean(serviceId && stockTemplateId && publicKey);
+}
+
+export interface StockAlertEmail {
+  to: string;
+  gameName: string;
+  gameUrl: string;
+  imageUrl: string;
+}
+
+/** Avisa o cliente que o jogo que ele pediu voltou ao estoque. */
+export async function sendStockAlertEmail(email: StockAlertEmail, log: Logger = logger): Promise<void> {
+  if (!isStockEmailConfigured()) {
+    throw new Error('Aviso de estoque não configurado (EMAILJS_STOCK_TEMPLATE_ID).');
+  }
+  const { serviceId, stockTemplateId, publicKey, privateKey } = env.emailjs;
+  const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      service_id: serviceId,
+      template_id: stockTemplateId,
+      user_id: publicKey,
+      ...(privateKey ? { accessToken: privateKey } : {}),
+      template_params: {
+        email_cliente: email.to,
+        jogo_nome: email.gameName,
+        jogo_link: email.gameUrl,
+        jogo_imagem: email.imageUrl,
+      },
+    }),
+  });
+  if (!response.ok) {
+    const body = await response.text().catch(() => '');
+    log.error('stock alert email failed', { status: response.status, body: body.slice(0, 300) });
+    throw new Error(`EmailJS recusou o envio (${response.status}).`);
+  }
+}

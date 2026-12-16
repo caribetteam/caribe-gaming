@@ -1,6 +1,6 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { StatusPedido } from './checkout-api.service';
 
@@ -15,6 +15,8 @@ export interface AdminSummary {
   inactiveProducts: number;
   availableKeys: number;
   reviews: number;
+  /** Pedidos pagos esperando chave (o estoque acabou durante a compra). */
+  ordersWaitingKeys: number;
   paymentsMode: 'demo' | 'mercadopago';
 }
 
@@ -49,6 +51,8 @@ export interface AdminOrder {
   mp_payment_id: string | null;
   items_count: number;
   email_sent: boolean;
+  /** Pago, mas faltam chaves: são entregues ao importar chaves do jogo. */
+  keys_pending: boolean;
   created_at: string;
   updated_at: string;
   paid_at: string | null;
@@ -61,7 +65,10 @@ export interface AdminOrderItem {
   quantity: number;
   unit_price_cents: number;
   activation_keys: string[];
+  /** Pedidos antigos: chaves inventadas (o sistema não gera mais). */
   demo_keys?: number;
+  /** Chaves pagas que ainda faltam entregar. */
+  pending_keys?: number;
 }
 
 export interface AdminOrderDetail extends AdminOrder {
@@ -107,16 +114,17 @@ export interface KeyStock {
   product_id: string;
   available: number;
   sold: number;
+  /** Pessoas esperando o aviso "voltou ao estoque". */
+  waiting: number;
 }
 
-export interface AdminReview {
-  id: string;
-  appid: string;
-  user_id: string;
-  author: string;
-  rating: number;
-  text: string;
-  created_at: string;
+export interface ResultadoImportacao {
+  imported: number;
+  duplicates: number;
+  /** Pedidos pagos que esperavam chave e foram completados. */
+  ordersCompleted: number;
+  /** Avisos "voltou ao estoque" enviados. */
+  alertsSent: number;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -176,8 +184,8 @@ export class AdminDataService {
     return this.http.get<{ stock: KeyStock[] }>(`${this.baseUrl}/keys`);
   }
 
-  importarChaves(productId: string, codes: string[]): Observable<{ imported: number; duplicates: number }> {
-    return this.http.post<{ imported: number; duplicates: number }>(`${this.baseUrl}/keys`, {
+  importarChaves(productId: string, codes: string[]): Observable<ResultadoImportacao> {
+    return this.http.post<ResultadoImportacao>(`${this.baseUrl}/keys`, {
       product_id: productId,
       codes,
     });
@@ -194,17 +202,23 @@ export class AdminDataService {
     return this.http.patch<{ user: AdminUser }>(`${this.baseUrl}/users/${encodeURIComponent(id)}/role`, { role });
   }
 
-  // Avaliações
-  obterAvaliacoes(): Observable<{ reviews: AdminReview[] }> {
-    return this.http.get<{ reviews: AdminReview[] }>(`${this.baseUrl}/reviews`);
-  }
-
-  removerAvaliacao(id: string, reason: string): Observable<void> {
-    return this.http.delete<void>(`${this.baseUrl}/reviews/${encodeURIComponent(id)}`, { body: { reason } });
-  }
-
   // Auditoria
   obterAuditoria(limite = 100): Observable<{ entries: AuditEntry[] }> {
     return this.http.get<{ entries: AuditEntry[] }>(`${this.baseUrl}/audit`, { params: { limit: String(limite) } });
+  }
+
+  /** Nome e capa de um jogo na Steam (para cadastrar pelo link). null se não existir. */
+  buscarJogoSteam(appid: number): Observable<{ nome: string; capa: string } | null> {
+    return this.http
+      .get<Record<string, { success?: boolean; data?: { name?: string; header_image?: string } }>>(
+        `${environment.backendUrl}/api/steam/appdetails`,
+        { params: { appids: String(appid), cc: 'br', l: 'portuguese', filters: 'basic' } },
+      )
+      .pipe(
+        map((json) => {
+          const data = json?.[appid]?.success ? json[appid].data : undefined;
+          return data?.name ? { nome: data.name, capa: data.header_image ?? '' } : null;
+        }),
+      );
   }
 }

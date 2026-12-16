@@ -1,4 +1,4 @@
-import { Component, OnInit, PLATFORM_ID, inject, signal } from '@angular/core';
+import { Component, OnInit, PLATFORM_ID, computed, inject, signal } from '@angular/core';
 import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
@@ -10,25 +10,49 @@ import {
   AdminOrderAction,
   AdminOrderDetail,
   AdminProduct,
-  AdminProductInput,
-  AdminReview,
   AdminSummary,
   AdminUser,
   AuditEntry,
   KeyStock,
 } from '../../core/services/admin-data.service';
+import { forkJoin } from 'rxjs';
 import { StatusPedido, mensagemDeErro } from '../../core/services/checkout-api.service';
 import { CATALOGO } from '../../core/models/jogo';
 
-type Aba = 'resumo' | 'pedidos' | 'catalogo' | 'chaves' | 'usuarios' | 'avaliacoes' | 'auditoria';
+type Aba = 'resumo' | 'pedidos' | 'jogos' | 'usuarios' | 'auditoria';
 type AcaoComMotivo = 'cancel' | 'mark_paid' | 'complete';
+type FiltroJogos = 'todos' | 'a-venda' | 'fora' | 'sem-chave' | 'esperando';
 
-interface FormProduto {
-  steam_app_id: number | null;
-  name: string;
-  /** Em reais, como o admin digita. Vazio = usa o preço da Steam. */
-  preco: string;
-  active: boolean;
+/** Uma linha da aba Jogos: o jogo da loja com a regra do admin e o estoque de chaves. */
+export interface JogoAdmin {
+  appid: number;
+  nome: string;
+  /** Regra do admin (preço próprio / fora de venda). null = segue a Steam e está à venda. */
+  regra: AdminProduct | null;
+  aVenda: boolean;
+  /** Preço próprio em centavos; null = preço da Steam. */
+  precoProprio: number | null;
+  disponiveis: number;
+  vendidas: number;
+  esperando: number;
+}
+
+const PAGINA_JOGOS = 50;
+
+/** Aceita o número do jogo ou o link da página dele na Steam. */
+export function appidDoTexto(texto: string): number | null {
+  const t = texto.trim();
+  const link = t.match(/store\.steampowered\.com\/app\/(\d{1,10})/i);
+  const numero = link?.[1] ?? (/^\d{1,10}$/.test(t) ? t : null);
+  return numero ? Number(numero) : null;
+}
+
+/** "49,90" -> 4990. Vazio -> null. Inválido -> NaN. */
+function centavosDoTexto(texto: string): number | null {
+  const t = texto.trim();
+  if (!t) return null;
+  const valor = Number(t.replace(/[R$\s]/g, '').replace(/\./g, '').replace(',', '.'));
+  return Number.isFinite(valor) && valor >= 0 ? Math.round(valor * 100) : NaN;
 }
 
 const STATUS_NOMES: Record<StatusPedido, string> = {
@@ -46,6 +70,7 @@ const STATUS_NOMES: Record<StatusPedido, string> = {
   imports: [CommonModule, FormsModule],
   templateUrl: './admin.html',
   styleUrl: './admin.css',
+  host: { '(document:keydown.escape)': 'fecharJanelas()' },
 })
 export class Admin implements OnInit {
   authFacade = inject(AuthFacade);
@@ -55,10 +80,8 @@ export class Admin implements OnInit {
   readonly abas: { id: Aba; nome: string }[] = [
     { id: 'resumo', nome: 'Resumo' },
     { id: 'pedidos', nome: 'Pedidos' },
-    { id: 'catalogo', nome: 'Catálogo' },
-    { id: 'chaves', nome: 'Chaves' },
+    { id: 'jogos', nome: 'Jogos' },
     { id: 'usuarios', nome: 'Usuários' },
-    { id: 'avaliacoes', nome: 'Avaliações' },
     { id: 'auditoria', nome: 'Auditoria' },
   ];
   readonly statusLista = Object.keys(STATUS_NOMES) as StatusPedido[];
@@ -84,27 +107,89 @@ export class Admin implements OnInit {
   acaoPendente = signal<AcaoComMotivo | null>(null);
   motivoAcao = '';
 
-  // Catálogo
+  // Jogos (regras do catálogo + estoque de chaves)
   produtos = signal<AdminProduct[]>([]);
-  buscaProduto = '';
-  formProduto: FormProduto = this.formProdutoVazio();
-  editandoProduto = signal<string | null>(null);
-
-  // Chaves
   estoque = signal<KeyStock[]>([]);
-  chavesProduto = '';
+  buscaJogo = signal('');
+  filtroJogos = signal<FiltroJogos>('todos');
+  limiteJogos = signal(PAGINA_JOGOS);
+  /** Jogo aberto na janela "Gerenciar". */
+  jogoAberto = signal<number | null>(null);
+  precoModo: 'steam' | 'proprio' = 'steam';
+  precoTexto = '';
   chavesTexto = '';
+  /** Janela "Adicionar jogo". */
+  adicionando = signal(false);
+  novoJogoTexto = '';
+  novoJogo = signal<{ appid: number; nome: string; capa: string } | null>(null);
+  novoJogoPreco = '';
+  buscandoSteam = signal(false);
+
+  readonly jogos = computed<JogoAdmin[]>(() => {
+    const regras = new Map(this.produtos().map((p) => [p.steam_app_id, p]));
+    const chaves = new Map(this.estoque().map((k) => [Number(k.product_id), k]));
+    const nomes = new Map<number, string>();
+    for (const j of CATALOGO) nomes.set(j.appid, j.nome);
+    for (const p of this.produtos()) if (!nomes.has(p.steam_app_id)) nomes.set(p.steam_app_id, p.name);
+    for (const k of this.estoque()) if (!nomes.has(Number(k.product_id))) nomes.set(Number(k.product_id), `Jogo ${k.product_id}`);
+
+    return [...nomes.entries()]
+      .map(([appid, nome]) => {
+        const regra = regras.get(appid) ?? null;
+        const k = chaves.get(appid);
+        return {
+          appid,
+          nome: regra?.name || nome,
+          regra,
+          aVenda: regra ? regra.active : true,
+          precoProprio: regra?.price_cents_override ?? null,
+          disponiveis: k?.available ?? 0,
+          vendidas: k?.sold ?? 0,
+          esperando: k?.waiting ?? 0,
+        };
+      })
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  });
+
+  readonly contagemJogos = computed(() => {
+    const todos = this.jogos();
+    return {
+      todos: todos.length,
+      'a-venda': todos.filter((j) => j.aVenda).length,
+      fora: todos.filter((j) => !j.aVenda).length,
+      'sem-chave': todos.filter((j) => j.aVenda && j.disponiveis === 0).length,
+      esperando: todos.filter((j) => j.esperando > 0).length,
+    } as Record<FiltroJogos, number>;
+  });
+
+  readonly jogosFiltrados = computed(() => {
+    const termo = this.buscaJogo().trim().toLowerCase();
+    const filtro = this.filtroJogos();
+    return this.jogos().filter((j) => {
+      if (termo && !j.nome.toLowerCase().includes(termo) && String(j.appid) !== termo) return false;
+      if (filtro === 'a-venda') return j.aVenda;
+      if (filtro === 'fora') return !j.aVenda;
+      if (filtro === 'sem-chave') return j.aVenda && j.disponiveis === 0;
+      if (filtro === 'esperando') return j.esperando > 0;
+      return true;
+    });
+  });
+
+  readonly jogoSelecionado = computed(() => this.jogos().find((j) => j.appid === this.jogoAberto()) ?? null);
+
+  readonly filtrosJogos: { id: FiltroJogos; nome: string }[] = [
+    { id: 'todos', nome: 'Todos' },
+    { id: 'a-venda', nome: 'À venda' },
+    { id: 'sem-chave', nome: 'À venda sem chave' },
+    { id: 'esperando', nome: 'Com clientes esperando' },
+    { id: 'fora', nome: 'Fora de venda' },
+  ];
 
   // Usuários
   usuarios = signal<AdminUser[]>([]);
   private tokensUsuarios: (string | null)[] = [null];
   paginaUsuarios = signal(0);
   proximoTokenUsuarios = signal<string | null>(null);
-
-  // Avaliações
-  avaliacoes = signal<AdminReview[]>([]);
-  removendoAvaliacao = signal<string | null>(null);
-  motivoRemocao = '';
 
   // Auditoria
   auditoria = signal<AuditEntry[]>([]);
@@ -114,6 +199,7 @@ export class Admin implements OnInit {
   }
 
   abrirAba(aba: Aba): void {
+    this.fecharJanelas();
     this.aba.set(aba);
     this.limparMensagens();
     switch (aba) {
@@ -123,16 +209,12 @@ export class Admin implements OnInit {
         this.cursores = [null];
         this.paginaPedidos.set(0);
         return this.carregarPedidos();
-      case 'catalogo':
-        return this.carregarProdutos();
-      case 'chaves':
-        return this.carregarEstoque();
+      case 'jogos':
+        return this.carregarJogos();
       case 'usuarios':
         this.tokensUsuarios = [null];
         this.paginaUsuarios.set(0);
         return this.carregarUsuarios();
-      case 'avaliacoes':
-        return this.carregarAvaliacoes();
       case 'auditoria':
         return this.carregarAuditoria();
     }
@@ -184,6 +266,13 @@ export class Admin implements OnInit {
       this.pedidoDetalhe.set(order);
       this.historicoPedido.set(history);
     });
+  }
+
+  /** Esc fecha qualquer janela aberta. */
+  fecharJanelas(): void {
+    this.fecharPedido();
+    this.fecharJogo();
+    this.fecharAdicionar();
   }
 
   fecharPedido(): void {
@@ -241,99 +330,78 @@ export class Admin implements OnInit {
     return p.status === 'pending' || p.status === 'payment_pending' || p.status === 'failed';
   }
 
-  // ---------------------------------------------------------------- Catálogo
+  // ---------------------------------------------------------------- Jogos
 
-  carregarProdutos(): void {
-    this.executar(this.api.obterProdutos(this.buscaProduto.trim()), ({ products }) => this.produtos.set(products));
+  carregarJogos(): void {
+    this.executar(forkJoin([this.api.obterProdutos(''), this.api.obterEstoqueChaves()]), ([{ products }, { stock }]) => {
+      this.produtos.set(products);
+      this.estoque.set(stock);
+    });
   }
 
-  /** Preenche o nome ao digitar o appid de um jogo do catálogo. */
-  completarNome(): void {
-    const appid = Number(this.formProduto.steam_app_id);
-    const jogo = CATALOGO.find((j) => j.appid === appid);
-    if (jogo && !this.formProduto.name) this.formProduto.name = jogo.nome;
+  filtrarJogos(filtro: FiltroJogos): void {
+    this.filtroJogos.set(filtro);
+    this.limiteJogos.set(PAGINA_JOGOS);
   }
 
-  editarProduto(p: AdminProduct): void {
-    this.editandoProduto.set(p.id);
-    this.formProduto = {
-      steam_app_id: p.steam_app_id,
-      name: p.name,
-      preco: p.price_cents_override === null ? '' : (p.price_cents_override / 100).toFixed(2).replace('.', ','),
-      active: p.active,
-    };
+  buscarJogos(termo: string): void {
+    this.buscaJogo.set(termo);
+    this.limiteJogos.set(PAGINA_JOGOS);
   }
 
-  cancelarEdicao(): void {
-    this.editandoProduto.set(null);
-    this.formProduto = this.formProdutoVazio();
+  mostrarMaisJogos(): void {
+    this.limiteJogos.update((n) => n + PAGINA_JOGOS);
   }
 
-  salvarProduto(): void {
-    const f = this.formProduto;
-    const appid = Number(f.steam_app_id);
-    if (!Number.isInteger(appid) || appid <= 0) {
-      this.erro.set('Informe o appid da Steam (número).');
-      return;
-    }
-    if (!f.name.trim()) {
-      this.erro.set('Informe o nome do jogo.');
-      return;
-    }
+  abrirJogo(j: JogoAdmin): void {
+    this.limparMensagens();
+    this.jogoAberto.set(j.appid);
+    this.precoModo = j.precoProprio === null ? 'steam' : 'proprio';
+    this.precoTexto = j.precoProprio === null ? '' : (j.precoProprio / 100).toFixed(2).replace('.', ',');
+    this.chavesTexto = '';
+  }
+
+  fecharJogo(): void {
+    this.jogoAberto.set(null);
+  }
+
+  /** Coloca à venda / tira de venda. Sem regra ainda, cria uma. */
+  alternarVenda(j: JogoAdmin): void {
+    const pedido$ = j.regra
+      ? j.aVenda
+        ? this.api.desativarProduto(j.regra.id)
+        : this.api.atualizarProduto(j.regra.id, { active: true })
+      : this.api.criarProduto({ steam_app_id: j.appid, name: j.nome, price_cents_override: null, active: false });
+    this.executar(pedido$, () => {
+      this.sucesso.set(j.aVenda ? `${j.nome} saiu da loja (aparece como indisponível).` : `${j.nome} voltou a ser vendido.`);
+      this.carregarJogos();
+    });
+  }
+
+  salvarPreco(j: JogoAdmin): void {
     let preco: number | null = null;
-    if (f.preco.trim()) {
-      const valor = Number(f.preco.replace(/\./g, '').replace(',', '.'));
-      if (!Number.isFinite(valor) || valor < 0) {
-        this.erro.set('Preço inválido. Use, por exemplo, 49,90 — ou deixe vazio para usar o preço da Steam.');
+    if (this.precoModo === 'proprio') {
+      preco = centavosDoTexto(this.precoTexto);
+      if (preco === null || Number.isNaN(preco)) {
+        this.erro.set('Digite o preço, por exemplo 49,90.');
         return;
       }
-      preco = Math.round(valor * 100);
     }
-
-    const dados: AdminProductInput = {
-      steam_app_id: appid,
-      name: f.name.trim(),
-      price_cents_override: preco,
-      active: f.active,
-    };
-    const id = this.editandoProduto();
-    const pedido$ = id ? this.api.atualizarProduto(id, dados) : this.api.criarProduto(dados);
+    const pedido$ = j.regra
+      ? this.api.atualizarProduto(j.regra.id, { price_cents_override: preco })
+      : this.api.criarProduto({ steam_app_id: j.appid, name: j.nome, price_cents_override: preco, active: true });
     this.executar(pedido$, () => {
-      this.sucesso.set(id ? 'Regra do jogo atualizada.' : 'Regra criada para o jogo.');
-      this.cancelarEdicao();
-      this.carregarProdutos();
+      this.sucesso.set(preco === null ? `${j.nome} agora usa o preço da Steam.` : `Preço de ${j.nome}: ${this.moeda(preco)}.`);
+      this.carregarJogos();
     });
-  }
-
-  alternarAtivo(p: AdminProduct): void {
-    const pedido$ = p.active ? this.api.desativarProduto(p.id) : this.api.atualizarProduto(p.id, { active: true });
-    this.executar(pedido$, () => {
-      this.sucesso.set(p.active ? `${p.name} ficou indisponível para venda.` : `${p.name} voltou a ser vendido.`);
-      this.carregarProdutos();
-    });
-  }
-
-  // ---------------------------------------------------------------- Chaves
-
-  carregarEstoque(): void {
-    this.executar(this.api.obterEstoqueChaves(), ({ stock }) => this.estoque.set(stock));
-  }
-
-  nomeDoJogo(appid: string | number): string {
-    return CATALOGO.find((j) => String(j.appid) === String(appid))?.nome ?? `App ${appid}`;
   }
 
   get quantidadeChavesDigitadas(): number {
     return this.chavesTexto.split(/[\s,;]+/).filter(Boolean).length;
   }
 
-  importarChaves(): void {
-    const produto = this.chavesProduto.trim();
+  importarChaves(j: JogoAdmin): void {
     const codigos = this.chavesTexto.split(/[\s,;]+/).map((c) => c.trim()).filter(Boolean);
-    if (!/^\d{1,10}$/.test(produto)) {
-      this.erro.set('Informe o appid do jogo.');
-      return;
-    }
     if (!codigos.length) {
       this.erro.set('Cole pelo menos uma chave (uma por linha).');
       return;
@@ -342,14 +410,82 @@ export class Admin implements OnInit {
       this.erro.set('Envie no máximo 500 chaves por vez.');
       return;
     }
-    this.executar(this.api.importarChaves(produto, codigos), ({ imported, duplicates }) => {
-      this.sucesso.set(
-        `${imported} chave(s) importada(s) para ${this.nomeDoJogo(produto)}` +
-          (duplicates ? `; ${duplicates} repetida(s) ignorada(s).` : '.'),
-      );
+    this.executar(this.api.importarChaves(String(j.appid), codigos), (r) => {
+      const partes = [`${r.imported} chave(s) adicionada(s) a ${j.nome}`];
+      if (r.duplicates) partes.push(`${r.duplicates} repetida(s) ignorada(s)`);
+      if (r.ordersCompleted) partes.push(`${r.ordersCompleted} pedido(s) que esperavam chave foram entregues`);
+      if (r.alertsSent) partes.push(`${r.alertsSent} cliente(s) avisado(s) por e-mail`);
+      this.sucesso.set(partes.join('; ') + '.');
       this.chavesTexto = '';
-      this.carregarEstoque();
+      this.carregarJogos();
     });
+  }
+
+  abrirAdicionar(): void {
+    this.limparMensagens();
+    this.adicionando.set(true);
+    this.novoJogoTexto = '';
+    this.novoJogo.set(null);
+    this.novoJogoPreco = '';
+  }
+
+  fecharAdicionar(): void {
+    this.adicionando.set(false);
+  }
+
+  /** Lê o link/número e busca o nome do jogo na Steam. */
+  procurarNaSteam(): void {
+    const appid = appidDoTexto(this.novoJogoTexto);
+    this.novoJogo.set(null);
+    if (!appid) {
+      this.erro.set('Cole o link da página do jogo na Steam (store.steampowered.com/app/...) ou o número dele.');
+      return;
+    }
+    const existente = this.jogos().find((j) => j.appid === appid);
+    if (existente) {
+      this.fecharAdicionar();
+      this.abrirJogo(existente);
+      this.sucesso.set(`${existente.nome} já está na loja. Gerencie ele aqui.`);
+      return;
+    }
+    this.buscandoSteam.set(true);
+    this.erro.set(null);
+    this.api
+      .buscarJogoSteam(appid)
+      .pipe(finalize(() => this.buscandoSteam.set(false)))
+      .subscribe({
+        next: (jogo) =>
+          jogo ? this.novoJogo.set({ appid, ...jogo }) : this.erro.set('Não achei esse jogo na Steam. Confira o link.'),
+        error: (erro) => this.erro.set(mensagemDeErro(erro, 'Não foi possível consultar a Steam.')),
+      });
+  }
+
+  confirmarNovoJogo(): void {
+    const jogo = this.novoJogo();
+    if (!jogo) return;
+    const preco = centavosDoTexto(this.novoJogoPreco);
+    if (Number.isNaN(preco)) {
+      this.erro.set('Preço inválido. Use, por exemplo, 49,90, ou deixe vazio para usar o preço da Steam.');
+      return;
+    }
+    this.executar(
+      this.api.criarProduto({ steam_app_id: jogo.appid, name: jogo.nome, price_cents_override: preco, active: true }),
+      () => {
+        this.fecharAdicionar();
+        this.carregarJogos();
+        this.jogoAberto.set(jogo.appid);
+        this.precoModo = preco === null ? 'steam' : 'proprio';
+        this.precoTexto = preco === null ? '' : (preco / 100).toFixed(2).replace('.', ',');
+        this.chavesTexto = '';
+        this.sucesso.set(`${jogo.nome} foi adicionado. Agora adicione as chaves para ele poder ser vendido.`);
+      },
+    );
+  }
+
+  nomeDoJogo(appid: string | number): string {
+    return this.jogos().find((j) => j.appid === Number(appid))?.nome
+      ?? CATALOGO.find((j) => String(j.appid) === String(appid))?.nome
+      ?? `Jogo ${appid}`;
   }
 
   // ---------------------------------------------------------------- Usuários
@@ -393,31 +529,6 @@ export class Admin implements OnInit {
     });
   }
 
-  // ---------------------------------------------------------------- Avaliações
-
-  carregarAvaliacoes(): void {
-    this.executar(this.api.obterAvaliacoes(), ({ reviews }) => this.avaliacoes.set(reviews));
-  }
-
-  pedirRemocao(id: string): void {
-    this.removendoAvaliacao.set(id);
-    this.motivoRemocao = '';
-  }
-
-  confirmarRemocao(): void {
-    const id = this.removendoAvaliacao();
-    if (!id) return;
-    if (this.motivoRemocao.trim().length < 5) {
-      this.erro.set('Informe o motivo da remoção (mínimo 5 caracteres).');
-      return;
-    }
-    this.executar(this.api.removerAvaliacao(id, this.motivoRemocao.trim()), () => {
-      this.sucesso.set('Avaliação removida.');
-      this.removendoAvaliacao.set(null);
-      this.carregarAvaliacoes();
-    });
-  }
-
   // ---------------------------------------------------------------- Auditoria
 
   carregarAuditoria(): void {
@@ -444,10 +555,6 @@ export class Admin implements OnInit {
 
   sair(): void {
     this.authFacade.sair();
-  }
-
-  private formProdutoVazio(): FormProduto {
-    return { steam_app_id: null, name: '', preco: '', active: true };
   }
 
   private limparMensagens(): void {

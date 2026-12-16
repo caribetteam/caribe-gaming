@@ -61,20 +61,23 @@
             <h3>Usuários</h3>
             <span class="stat-numero">{{ r.users }}</span>
           </div>
-          <div class="stat-card">
+          <button type="button" class="stat-card clicavel" (click)="filtroJogos.set('sem-chave'); abrirAba('jogos')">
             <h3>Chaves em estoque</h3>
             <span class="stat-numero">{{ r.availableKeys }}</span>
-            <small>sem estoque, o pedido recebe chave de demonstração</small>
-          </div>
-          <div class="stat-card">
-            <h3>Regras do catálogo</h3>
-            <span class="stat-numero">{{ r.products }}</span>
-            <small>{{ r.inactiveProducts }} jogo(s) fora de venda</small>
-          </div>
-          <div class="stat-card">
-            <h3>Avaliações</h3>
-            <span class="stat-numero">{{ r.reviews }}</span>
-          </div>
+            <small>jogo sem chave aparece como "Esgotado" na loja</small>
+          </button>
+          @if (r.ordersWaitingKeys > 0) {
+            <div class="stat-card alerta">
+              <h3>Pedidos aguardando chave</h3>
+              <span class="stat-numero">{{ r.ordersWaitingKeys }}</span>
+              <small>pagos, mas o estoque acabou: adicione chaves na aba Jogos</small>
+            </div>
+          }
+          <button type="button" class="stat-card clicavel" (click)="filtroJogos.set('fora'); abrirAba('jogos')">
+            <h3>Jogos fora de venda</h3>
+            <span class="stat-numero">{{ r.inactiveProducts }}</span>
+            <small>tirados da loja na aba Jogos</small>
+          </button>
         </section>
 
         <section class="bloco">
@@ -127,7 +130,12 @@
                 <tr class="clicavel" (click)="abrirPedido(p.id)" [class.selecionada]="pedidoDetalhe()?.id === p.id">
                   <td><button type="button" class="link" (click)="abrirPedido(p.id); $event.stopPropagation()">{{ p.order_number }}</button></td>
                   <td>{{ p.customer_name || '—' }}<br /><small>{{ p.customer_email }}</small></td>
-                  <td><span class="status-chip" [attr.data-status]="p.status">{{ nomeStatus(p.status) }}</span></td>
+                  <td>
+                    <span class="status-chip" [attr.data-status]="p.status">{{ nomeStatus(p.status) }}</span>
+                    @if (p.keys_pending) {
+                      <span class="status-chip" data-status="failed">aguardando chave</span>
+                    }
+                  </td>
                   <td>{{ moeda(p.total_cents) }}</td>
                   <td>{{ p.items_count }}</td>
                   <td>{{ dataHora(p.created_at) }}</td>
@@ -149,11 +157,19 @@
       </section>
 
       @if (pedidoDetalhe(); as d) {
-        <section class="bloco detalhe" aria-label="Detalhe do pedido">
+        <div class="painel-fundo" (click)="fecharPedido()" aria-hidden="true"></div>
+        <div class="janela-pedido" role="dialog" aria-modal="true" [attr.aria-label]="'Pedido ' + d.order_number">
           <div class="detalhe-topo">
             <h2>Pedido {{ d.order_number }}</h2>
-            <button type="button" class="btn" (click)="fecharPedido()">Fechar</button>
+            <button type="button" class="btn" (click)="fecharPedido()" aria-label="Fechar detalhe do pedido">✕ Fechar</button>
           </div>
+
+          @if (erro()) {
+            <p class="msg msg-erro" role="alert">{{ erro() }}</p>
+          }
+          @if (sucesso()) {
+            <p class="msg msg-sucesso" role="status">{{ sucesso() }}</p>
+          }
 
           <dl class="dados">
             <div><dt>Status</dt><dd><span class="status-chip" [attr.data-status]="d.status">{{ nomeStatus(d.status) }}</span></dd></div>
@@ -165,7 +181,18 @@
             }
             <div><dt>Criado</dt><dd>{{ dataHora(d.created_at) }}</dd></div>
             <div><dt>Pago</dt><dd>{{ dataHora(d.paid_at) }}</dd></div>
-            <div><dt>Chaves</dt><dd>{{ d.keys_assigned_at ? 'entregues em ' + dataHora(d.keys_assigned_at) : 'ainda não entregues' }}</dd></div>
+            <div>
+              <dt>Chaves</dt>
+              <dd>
+                @if (d.keys_assigned_at) {
+                  entregues em {{ dataHora(d.keys_assigned_at) }}
+                } @else if (d.keys_pending) {
+                  <span class="texto-erro">aguardando chave: o estoque acabou</span>
+                } @else {
+                  ainda não entregues
+                }
+              </dd>
+            </div>
             <div>
               <dt>E-mail</dt>
               <dd>
@@ -192,8 +219,14 @@
                     }
                   </div>
                   @if (item.demo_keys) {
-                    <small>{{ item.demo_keys }} chave(s) de demonstração (sem estoque)</small>
+                    <small>{{ item.demo_keys }} chave(s) de demonstração (pedido antigo, gerada sem estoque: não funciona na Steam)</small>
                   }
+                }
+                @if (item.pending_keys) {
+                  <div class="aviso-pendente">
+                    Falta(m) {{ item.pending_keys }} chave(s). Adicione chaves de <strong>{{ item.name }}</strong> na aba
+                    Jogos e o pedido é entregue sozinho, com e-mail para o cliente.
+                  </div>
                 }
               </li>
             }
@@ -245,133 +278,210 @@
               <li class="vazio">Sem eventos registrados.</li>
             }
           </ol>
-        </section>
+        </div>
       }
     }
 
-    <!-- ============ CATÁLOGO ============ -->
-    @case ('catalogo') {
+    <!-- ============ JOGOS ============ -->
+    @case ('jogos') {
       <section class="bloco">
-        <p class="nota">
-          O catálogo e os preços vêm da Steam. Aqui você cria <strong>regras</strong> por jogo: tirar de venda ou
-          fixar um preço próprio. Jogos sem regra seguem o preço atual da Steam.
-        </p>
-
-        <form class="form-produto" (ngSubmit)="salvarProduto()">
-          <h2>{{ editandoProduto() ? 'Editar regra' : 'Nova regra' }}</h2>
-          <label>
-            Appid da Steam
-            <input
-              type="number"
-              name="appid"
-              min="1"
-              [(ngModel)]="formProduto.steam_app_id"
-              (blur)="completarNome()"
-              [disabled]="!!editandoProduto()"
-              required
-            />
-          </label>
-          <label>
-            Nome
-            <input type="text" name="nome" maxlength="240" [(ngModel)]="formProduto.name" required />
-          </label>
-          <label>
-            Preço próprio (R$)
-            <input type="text" name="preco" inputmode="decimal" placeholder="vazio = preço da Steam" [(ngModel)]="formProduto.preco" />
-          </label>
-          <label class="check">
-            <input type="checkbox" name="ativo" [(ngModel)]="formProduto.active" />
-            À venda
-          </label>
-          <div class="acoes">
-            @if (editandoProduto()) {
-              <button type="button" class="btn" (click)="cancelarEdicao()">Cancelar</button>
-            }
-            <button type="submit" class="btn btn-primario" [disabled]="carregando()">Salvar</button>
+        <div class="jogos-topo">
+          <div>
+            <h2>Jogos da loja</h2>
+            <p class="nota">
+              Clique em <strong>Gerenciar</strong> para mudar o preço, tirar ou colocar à venda e adicionar chaves.
+              Jogo sem chave aparece como <strong>Esgotado</strong> na loja, e o cliente pode pedir aviso por e-mail.
+            </p>
           </div>
-        </form>
-      </section>
+          <button type="button" class="btn btn-primario" (click)="abrirAdicionar()">+ Adicionar jogo</button>
+        </div>
 
-      <section class="bloco">
-        <form class="filtros" (ngSubmit)="carregarProdutos()">
-          <input type="search" name="buscaProduto" [(ngModel)]="buscaProduto" placeholder="Nome ou appid" aria-label="Buscar regra" />
-          <button type="submit" class="btn">Buscar</button>
-        </form>
+        <div class="filtros">
+          <input
+            type="search"
+            [value]="buscaJogo()"
+            (input)="buscarJogos($any($event.target).value)"
+            placeholder="Buscar pelo nome do jogo"
+            aria-label="Buscar jogo"
+          />
+        </div>
+        <div class="status-linha" role="group" aria-label="Filtrar jogos">
+          @for (f of filtrosJogos; track f.id) {
+            <button type="button" class="filtro-chip" [class.ativo]="filtroJogos() === f.id" [attr.aria-pressed]="filtroJogos() === f.id" (click)="filtrarJogos(f.id)">
+              {{ f.nome }} <strong>{{ contagemJogos()[f.id] }}</strong>
+            </button>
+          }
+        </div>
 
         <div class="tabela-wrapper">
           <table class="tabela">
             <thead>
-              <tr><th>Appid</th><th>Nome</th><th>Preço</th><th>Situação</th><th></th></tr>
+              <tr><th>Jogo</th><th>Preço</th><th>Situação</th><th>Chaves</th><th></th></tr>
             </thead>
             <tbody>
-              @for (p of produtos(); track p.id) {
-                <tr>
-                  <td>{{ p.steam_app_id }}</td>
-                  <td>{{ p.name }}</td>
-                  <td>{{ p.price_cents_override === null ? 'Steam' : moeda(p.price_cents_override) }}</td>
+              @for (j of jogosFiltrados().slice(0, limiteJogos()); track j.appid) {
+                <tr class="clicavel" (click)="abrirJogo(j)">
                   <td>
-                    <span class="status-chip" [attr.data-status]="p.active ? 'paid' : 'cancelled'">
-                      {{ p.active ? 'À venda' : 'Fora de venda' }}
-                    </span>
+                    {{ j.nome }}
+                    @if (j.esperando) {
+                      <br /><small class="destaque">🔔 {{ j.esperando }} cliente(s) esperando aviso</small>
+                    }
+                  </td>
+                  <td>{{ j.precoProprio === null ? 'Preço da Steam' : moeda(j.precoProprio) }}</td>
+                  <td>
+                    @if (!j.aVenda) {
+                      <span class="status-chip" data-status="cancelled">Fora de venda</span>
+                    } @else if (j.disponiveis === 0) {
+                      <span class="status-chip" data-status="failed">Esgotado</span>
+                    } @else {
+                      <span class="status-chip" data-status="paid">À venda</span>
+                    }
+                  </td>
+                  <td>
+                    <strong>{{ j.disponiveis }}</strong> disponível(is)
+                    @if (j.vendidas) {
+                      <br /><small>{{ j.vendidas }} vendida(s)</small>
+                    }
                   </td>
                   <td class="acoes-linha">
-                    <button type="button" class="btn" (click)="editarProduto(p)">Editar</button>
-                    <button type="button" class="btn" [class.btn-perigo]="p.active" (click)="alternarAtivo(p)">
-                      {{ p.active ? 'Tirar de venda' : 'Voltar a vender' }}
-                    </button>
+                    <button type="button" class="btn" (click)="abrirJogo(j); $event.stopPropagation()">Gerenciar</button>
                   </td>
                 </tr>
               } @empty {
-                <tr><td colspan="5" class="vazio">Nenhuma regra cadastrada.</td></tr>
+                <tr><td colspan="5" class="vazio">Nenhum jogo encontrado.</td></tr>
               }
             </tbody>
           </table>
         </div>
-      </section>
-    }
-
-    <!-- ============ CHAVES ============ -->
-    @case ('chaves') {
-      <section class="bloco">
-        <form class="form-produto" (ngSubmit)="importarChaves()">
-          <h2>Importar chaves</h2>
-          <label>
-            Appid do jogo
-            <input type="text" name="produto" inputmode="numeric" [(ngModel)]="chavesProduto" required />
-            @if (chavesProduto) {
-              <small>{{ nomeDoJogo(chavesProduto) }}</small>
-            }
-          </label>
-          <label class="largo">
-            Chaves (uma por linha; repetidas são ignoradas)
-            <textarea name="chaves" rows="6" [(ngModel)]="chavesTexto" placeholder="XXXXX-XXXXX-XXXXX"></textarea>
-            <small>{{ quantidadeChavesDigitadas }} chave(s)</small>
-          </label>
-          <div class="acoes">
-            <button type="submit" class="btn btn-primario" [disabled]="carregando()">Importar</button>
+        @if (jogosFiltrados().length > limiteJogos()) {
+          <div class="paginacao">
+            <span>Mostrando {{ limiteJogos() }} de {{ jogosFiltrados().length }}</span>
+            <button type="button" class="btn" (click)="mostrarMaisJogos()">Mostrar mais</button>
           </div>
-        </form>
+        }
       </section>
 
-      <section class="bloco">
-        <h2>Estoque</h2>
-        <div class="tabela-wrapper">
-          <table class="tabela">
-            <thead><tr><th>Jogo</th><th>Disponíveis</th><th>Vendidas</th></tr></thead>
-            <tbody>
-              @for (s of estoque(); track s.product_id) {
-                <tr [class.alerta]="s.available === 0">
-                  <td>{{ nomeDoJogo(s.product_id) }} <small>({{ s.product_id }})</small></td>
-                  <td>{{ s.available }}</td>
-                  <td>{{ s.sold }}</td>
-                </tr>
-              } @empty {
-                <tr><td colspan="3" class="vazio">Nenhuma chave importada. Pedidos pagos recebem chaves de demonstração.</td></tr>
+      <!-- Janela: gerenciar um jogo -->
+      @if (jogoSelecionado(); as j) {
+        <div class="painel-fundo" (click)="fecharJogo()" aria-hidden="true"></div>
+        <div class="janela-pedido" role="dialog" aria-modal="true" [attr.aria-label]="'Gerenciar ' + j.nome">
+          <div class="detalhe-topo">
+            <h2>{{ j.nome }}</h2>
+            <button type="button" class="btn" (click)="fecharJogo()">✕ Fechar</button>
+          </div>
+          @if (erro()) {
+            <p class="msg msg-erro" role="alert">{{ erro() }}</p>
+          }
+          @if (sucesso()) {
+            <p class="msg msg-sucesso" role="status">{{ sucesso() }}</p>
+          }
+
+          <div class="secao-jogo">
+            <h3>1. Está à venda?</h3>
+            @if (j.aVenda) {
+              <p>
+                <span class="status-chip" data-status="paid">À venda</span>
+                @if (j.disponiveis === 0) {
+                  mas <span class="status-chip" data-status="failed">Esgotado</span>: sem chave, a loja não deixa comprar.
+                }
+              </p>
+              <button type="button" class="btn btn-perigo" (click)="alternarVenda(j)" [disabled]="carregando()">Tirar da loja</button>
+            } @else {
+              <p><span class="status-chip" data-status="cancelled">Fora de venda</span> A loja mostra o jogo como indisponível.</p>
+              <button type="button" class="btn btn-primario" (click)="alternarVenda(j)" [disabled]="carregando()">Colocar à venda</button>
+            }
+          </div>
+
+          <form class="secao-jogo" (ngSubmit)="salvarPreco(j)">
+            <h3>2. Preço</h3>
+            <label class="opcao">
+              <input type="radio" name="precoModo" value="steam" [(ngModel)]="precoModo" />
+              Usar o preço da Steam <small>(acompanha as promoções da Steam)</small>
+            </label>
+            <label class="opcao">
+              <input type="radio" name="precoModo" value="proprio" [(ngModel)]="precoModo" />
+              Preço próprio:
+              <span class="campo-preco">
+                R$
+                <input
+                  type="text"
+                  name="precoTexto"
+                  inputmode="decimal"
+                  placeholder="49,90"
+                  [(ngModel)]="precoTexto"
+                  (focus)="precoModo = 'proprio'"
+                  aria-label="Preço próprio em reais"
+                />
+              </span>
+            </label>
+            <button type="submit" class="btn btn-primario" [disabled]="carregando()">Salvar preço</button>
+          </form>
+
+          <form class="secao-jogo" (ngSubmit)="importarChaves(j)">
+            <h3>3. Chaves</h3>
+            <p class="numeros-chaves">
+              <span><strong>{{ j.disponiveis }}</strong> disponível(is)</span>
+              <span><strong>{{ j.vendidas }}</strong> vendida(s)</span>
+              @if (j.esperando) {
+                <span class="destaque">🔔 <strong>{{ j.esperando }}</strong> cliente(s) esperando aviso</span>
               }
-            </tbody>
-          </table>
+            </p>
+            <label for="chaves-jogo">Adicionar chaves (cole uma por linha; repetidas são ignoradas)</label>
+            <textarea id="chaves-jogo" name="chaves" rows="5" [(ngModel)]="chavesTexto" placeholder="XXXXX-XXXXX-XXXXX"></textarea>
+            <small>
+              {{ quantidadeChavesDigitadas }} chave(s) digitada(s).
+              Ao adicionar, pedidos que esperavam chave são entregues e os clientes que pediram aviso recebem e-mail.
+            </small>
+            <button type="submit" class="btn btn-primario" [disabled]="carregando() || !quantidadeChavesDigitadas">Adicionar chaves</button>
+          </form>
         </div>
-      </section>
+      }
+
+      <!-- Janela: adicionar jogo -->
+      @if (adicionando()) {
+        <div class="painel-fundo" (click)="fecharAdicionar()" aria-hidden="true"></div>
+        <div class="janela-pedido" role="dialog" aria-modal="true" aria-label="Adicionar jogo">
+          <div class="detalhe-topo">
+            <h2>Adicionar jogo à loja</h2>
+            <button type="button" class="btn" (click)="fecharAdicionar()">✕ Fechar</button>
+          </div>
+          @if (erro()) {
+            <p class="msg msg-erro" role="alert">{{ erro() }}</p>
+          }
+
+          <form class="secao-jogo" (ngSubmit)="procurarNaSteam()">
+            <label for="novo-jogo">Link da página do jogo na Steam</label>
+            <p class="nota">Abra o jogo em store.steampowered.com, copie o endereço da página e cole aqui.</p>
+            <div class="linha-busca">
+              <input
+                id="novo-jogo"
+                name="novoJogo"
+                type="text"
+                [(ngModel)]="novoJogoTexto"
+                placeholder="https://store.steampowered.com/app/1245620/ELDEN_RING/"
+              />
+              <button type="submit" class="btn" [disabled]="buscandoSteam()">{{ buscandoSteam() ? 'Procurando...' : 'Procurar' }}</button>
+            </div>
+          </form>
+
+          @if (novoJogo(); as n) {
+            <form class="secao-jogo" (ngSubmit)="confirmarNovoJogo()">
+              <div class="preview-jogo">
+                @if (n.capa) {
+                  <img [src]="n.capa" alt="" />
+                }
+                <strong>{{ n.nome }}</strong>
+              </div>
+              <label>
+                Preço próprio (opcional)
+                <span class="campo-preco">R$ <input type="text" name="novoPreco" inputmode="decimal" placeholder="vazio = preço da Steam" [(ngModel)]="novoJogoPreco" /></span>
+              </label>
+              <button type="submit" class="btn btn-primario" [disabled]="carregando()">Adicionar à loja</button>
+              <small>Depois de adicionar, coloque as chaves. Sem chave, o jogo aparece como "Esgotado".</small>
+            </form>
+          }
+        </div>
+      }
     }
 
     <!-- ============ USUÁRIOS ============ -->
@@ -415,39 +525,6 @@
           <span>Página {{ paginaUsuarios() + 1 }}</span>
           <button type="button" class="btn" [disabled]="!proximoTokenUsuarios()" (click)="paginaSeguinteUsuarios()">Próxima →</button>
         </div>
-      </section>
-    }
-
-    <!-- ============ AVALIAÇÕES ============ -->
-    @case ('avaliacoes') {
-      <section class="bloco">
-        <ul class="lista-avaliacoes">
-          @for (a of avaliacoes(); track a.id) {
-            <li class="avaliacao">
-              <div class="avaliacao-topo">
-                <strong>{{ a.author }}</strong>
-                <span>{{ '★'.repeat(a.rating) }}{{ '☆'.repeat(5 - a.rating) }}</span>
-                <span>{{ nomeDoJogo(a.appid) }}</span>
-                <small>{{ dataHora(a.created_at) }}</small>
-              </div>
-              <p>{{ a.text }}</p>
-              @if (removendoAvaliacao() === a.id) {
-                <form class="motivo" (ngSubmit)="confirmarRemocao()">
-                  <label [for]="'motivo-' + a.id">Motivo da remoção (fica no histórico)</label>
-                  <input [id]="'motivo-' + a.id" name="motivoRemocao" maxlength="500" [(ngModel)]="motivoRemocao" />
-                  <div class="acoes">
-                    <button type="button" class="btn" (click)="removendoAvaliacao.set(null)">Voltar</button>
-                    <button type="submit" class="btn btn-perigo">Remover</button>
-                  </div>
-                </form>
-              } @else {
-                <button type="button" class="btn btn-perigo" (click)="pedirRemocao(a.id)">Remover</button>
-              }
-            </li>
-          } @empty {
-            <li class="vazio">Nenhuma avaliação ainda.</li>
-          }
-        </ul>
       </section>
     }
 

@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { HttpError } from '../middleware/error-handler.js';
 import { MercadoPagoService } from '../services/mercadopago.js';
-import { reconcilePayment } from '../services/order.js';
+import { reconcileMpOrder, reconcilePayment } from '../services/order.js';
 
 export const webhooksRouter = Router();
 
@@ -44,12 +44,13 @@ webhooksRouter.post('/webhooks/mercado-pago', async (request, response, next) =>
     }
 
     log.info('webhook received', { dataId, type, action: body.action });
-    if (type !== 'payment') {
+    // `order`: API de Orders (Checkout Transparente); `payment`: pagamentos avulsos/antigos.
+    if (type !== 'payment' && type !== 'order') {
       response.status(200).json({ received: true, ignored: true });
       return;
     }
 
-    const result = await reconcilePayment(dataId, log);
+    const result = type === 'order' ? await reconcileMpOrder(dataId, log) : await reconcilePayment(dataId, log);
     response.status(200).json({ received: true, orderStatus: result?.status ?? null });
   } catch (error) {
     next(error);

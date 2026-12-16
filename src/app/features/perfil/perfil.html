@@ -78,7 +78,13 @@
                     </button>
                   } @empty {
                     <span class="sem-chave">
-                      {{ p.status === 'paid' || p.status === 'completed' ? 'Chave sendo preparada...' : 'A chave aparece aqui depois do pagamento.' }}
+                      {{
+                        p.keys_pending
+                          ? 'Aguardando chave: o estoque acabou durante a compra. Enviaremos por e-mail assim que chegar.'
+                          : p.status === 'paid' || p.status === 'completed'
+                            ? 'Chave sendo preparada...'
+                            : 'A chave aparece aqui depois do pagamento.'
+                      }}
                     </span>
                   }
                 </div>

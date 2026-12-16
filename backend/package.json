@@ -11,7 +11,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "seed:products": "tsx scripts/seed-products.ts",
     "set-admin": "tsx scripts/set-admin.ts",
-    "set-password": "tsx scripts/set-password.ts"
+    "set-password": "tsx scripts/set-password.ts",
+    "test-keys:add": "tsx scripts/test-keys.ts add",
+    "test-keys:remove": "tsx scripts/test-keys.ts remove",
+    "stock:rebuild": "tsx scripts/test-keys.ts rebuild"
   },
   "dependencies": {
     "cors": "^2.8.5",

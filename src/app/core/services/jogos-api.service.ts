@@ -2,8 +2,9 @@ import { Injectable, inject, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import {
-  Observable, EMPTY, forkJoin, of, timer, map, catchError, shareReplay, switchMap, scan,
+  Observable, EMPTY, forkJoin, of, timer, map, catchError, shareReplay, switchMap, scan, combineLatest, take,
 } from 'rxjs';
+import { EstoqueService, temEstoque } from './estoque.service';
 import { DetalhesJogo, JogoCard, Dlc, CATALOGO } from '../models/jogo';
 
 // A Steam é consultada pelo backend (proxy com cache em /api/steam), que aplica as regras do
@@ -64,6 +65,7 @@ export class JogosApiService {
   private capaCache = new Map<number, Observable<string | null>>();
   private horizontalCache = new Map<number, Observable<string | null>>();
   private backendFalhouEm = 0;
+  private estoqueService = inject(EstoqueService);
 
   /** GET na Steam: primeiro pelo backend; se ele falhar, pelo rewrite direto (plano B). */
   private steamGet<T = any>(
@@ -114,8 +116,8 @@ export class JogosApiService {
   }
 
   listar(opts: { q?: string; plataforma?: 'pc' | 'ps'; pagina?: number } = {}): Observable<JogoCard[]> {
-    return this.precos$.pipe(
-      map((json: any) =>
+    return combineLatest([this.precos$, this.estoqueService.comEstoque$]).pipe(
+      map(([json, chaves]: [any, Set<number> | null]) =>
         CATALOGO.map((g) => ({
           id: g.appid,
           nome: g.nome,
@@ -126,7 +128,9 @@ export class JogosApiService {
           categorias: g.categorias,
           gratis: g.gratis === true,
           // caribe_indisponivel: jogo desativado pelo admin (aplicado pelo backend)
-          estoque: g.estoque !== false && !json?.[g.appid]?.data?.caribe_indisponivel,
+          // sem chave no estoque também conta como esgotado
+          estoque:
+            g.estoque !== false && !json?.[g.appid]?.data?.caribe_indisponivel && temEstoque(chaves, g.appid),
           preco: formatarPreco(json?.[g.appid]?.data?.price_overview),
         })).filter((j) => {
           const okQ = !opts.q || j.nome.toLowerCase().includes(opts.q.toLowerCase());
@@ -268,8 +272,9 @@ export class JogosApiService {
       detalhes: this.steamGet('appdetails', { appids: appid, cc: 'br', l: 'portuguese' }),
       reviews: this.steamGet('appreviews', { json: 1, language: 'all', purchase_type: 'all', num_per_page: 0 }, appid)
         .pipe(catchError(() => of(null))),
+      chaves: this.estoqueService.comEstoque$.pipe(take(1)),
     }).pipe(
-      map(({ detalhes, reviews }) => {
+      map(({ detalhes, reviews, chaves }) => {
         const d = detalhes?.[appid]?.data;
         if (!meta || !d) throw new Error('jogo não encontrado');
 
@@ -301,7 +306,8 @@ export class JogosApiService {
             recomendados: limparRequisitos(d.pc_requirements?.recommended),
           },
           gratis: meta.gratis === true || d.is_free === true,
-          estoque: meta.estoque !== false && !d.caribe_indisponivel,
+          estoque: meta.estoque !== false && !d.caribe_indisponivel && temEstoque(chaves, appid),
+          semChave: meta.estoque !== false && !d.caribe_indisponivel && !temEstoque(chaves, appid),
           preco: formatarPreco(d.price_overview),
           avaliacao,
         } as DetalhesJogo;

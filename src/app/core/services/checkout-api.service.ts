@@ -32,19 +32,46 @@ export interface ItemPedido {
   activation_keys: string[];
 }
 
+/** QR code do Pix ou dados do boleto, gerados pelo Mercado Pago. */
+export interface DadosPagamento {
+  qr_code: string | null;
+  qr_code_base64: string | null;
+  ticket_url: string | null;
+  digitable_line: string | null;
+  barcode: string | null;
+  expires_at: string | null;
+}
+
+/** Cartão tokenizado no navegador pelo Mercado Pago (o número do cartão não passa pelo backend). */
+export interface PagamentoCartao {
+  token: string;
+  paymentMethodId: string;
+  installments: number;
+}
+
+export interface ConfigPagamento {
+  modo: ModoPagamento;
+  /** Public Key do Mercado Pago, para o formulário de cartão. */
+  publicKey: string | null;
+}
+
 export interface Pedido {
   id: string;
   order_number: string;
   status: StatusPedido;
   total_cents: number;
   payment_method: MetodoPagamento;
-  /** demo: pagamento simulado; mercadopago: redirecionar para payment_url; free: sem cobrança. */
+  /** demo: pagamento simulado; mercadopago: Mercado Pago dentro do site; free: sem cobrança. */
   payment_mode: 'demo' | 'mercadopago' | 'free';
   payment_url: string | null;
   mp_payment_id: string | null;
+  /** Pix/boleto do Mercado Pago enquanto o pagamento está pendente. */
+  payment_data?: DadosPagamento | null;
   created_at: string;
   paid_at: string | null;
   email_sent: boolean;
+  /** Pago, mas a chave ainda não chegou (o estoque acabou durante a compra). Vai por e-mail. */
+  keys_pending?: boolean;
   items: ItemPedido[];
 }
 
@@ -105,11 +132,34 @@ export class CheckoutApiService {
       .pipe(map((resposta) => resposta.order));
   }
 
-  /** Como o backend cobra: 'demo' (pagamento simulado) ou 'mercadopago' (Checkout Pro). */
-  modoPagamento(): Observable<ModoPagamento> {
+  /** Cartão (Mercado Pago): manda só o token do cartão. Recusado = erro 402 com o motivo. */
+  pagarComCartao(id: string, cartao: PagamentoCartao): Observable<Pedido> {
     return this.http
-      .get<{ payments?: string }>(`${environment.backendUrl}/api/health`)
-      .pipe(map((resposta) => (resposta.payments === 'mercadopago' ? 'mercadopago' : 'demo')));
+      .post<{ order: Pedido }>(`${this.baseUrl}/${encodeURIComponent(id)}/card-payment`, cartao)
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /** Conta de teste do Mercado Pago: confirma um Pix/boleto de teste (que não tem como ser pago). */
+  simularPagamento(id: string): Observable<Pedido> {
+    return this.http
+      .post<{ order: Pedido }>(`${this.baseUrl}/${encodeURIComponent(id)}/simulate-payment`, {})
+      .pipe(map((resposta) => resposta.order));
+  }
+
+  /** Como o backend cobra: 'demo' (pagamento simulado) ou 'mercadopago' (Checkout Transparente). */
+  configPagamento(): Observable<ConfigPagamento> {
+    return this.http
+      .get<{ payments?: string; mercadoPagoPublicKey?: string | null }>(`${environment.backendUrl}/api/health`)
+      .pipe(
+        map((resposta) => ({
+          modo: resposta.payments === 'mercadopago' ? 'mercadopago' : 'demo',
+          publicKey: resposta.mercadoPagoPublicKey ?? null,
+        })),
+      );
+  }
+
+  modoPagamento(): Observable<ModoPagamento> {
+    return this.configPagamento().pipe(map((config) => config.modo));
   }
 
   meusPedidos(): Observable<Pedido[]> {

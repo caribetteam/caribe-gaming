@@ -1,7 +1,7 @@
 /**
  * Firestore em memória para os testes do backend.
- * Cobre só o que o código usa: doc/get/create/set/update/delete, where (==, in, >=),
- * orderBy/limit/select, add, batch, getAll e runTransaction.
+ * Cobre só o que o código usa: doc/get/create/set/update/delete, where (==, !=, in, >=,
+ * array-contains), orderBy/limit/select/count, add, batch, getAll e runTransaction.
  */
 
 type Data = Record<string, unknown>;
@@ -78,12 +78,22 @@ class FakeQuery {
   select() {
     return this;
   }
+  count() {
+    return {
+      get: async () => {
+        const { size } = await this.get();
+        return { data: () => ({ count: size }) };
+      },
+    };
+  }
   async get() {
     const store = this.db.collectionStore(this.collectionName);
     let entries = [...store.entries()].filter(([, data]) =>
       this.filters.every(({ field, op, value }) => {
         const actual = data[field];
         if (op === '==') return actual === value;
+        if (op === '!=') return actual !== undefined && JSON.stringify(actual) !== JSON.stringify(value);
+        if (op === 'array-contains') return Array.isArray(actual) && actual.includes(value);
         if (op === 'in') return (value as unknown[]).includes(actual);
         if (op === '>=') return actual !== undefined && String(actual) >= String(value);
         throw new Error(`fake firestore: unsupported op ${op}`);

@@ -1,6 +1,7 @@
 
 import {
   ApplicationConfig,
+  provideAppInitializer,
   provideBrowserGlobalErrorListeners,
 } from '@angular/core';
 
@@ -37,6 +38,7 @@ import { routes } from './app.routes';
 import {
   backendAuthInterceptor,
 } from './core/interceptors/backend-auth.interceptor';
+import { carregarJogosDoAdmin } from './core/services/catalogo-admin';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -62,5 +64,8 @@ export const appConfig: ApplicationConfig = {
     provideAuth(() => getAuth()),
 
     provideFirestore(() => getFirestore()),
+
+    // Coloca na vitrine os jogos cadastrados no admin (além da lista fixa do CATALOGO)
+    provideAppInitializer(carregarJogosDoAdmin),
   ],
 };

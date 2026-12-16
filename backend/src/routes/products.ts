@@ -37,8 +37,21 @@ function publicProduct(product: ProductDoc & { id: string }) {
 
 export const productsRouter = Router();
 
+// O site busca esta lista a cada visita: sem cache, cada visita custaria uma leitura por jogo
+// na cota diária do Firestore. Mudanças do admin aparecem em até 1 minuto.
+const LIST_TTL_MS = 60_000;
+let listCache: { expires: number; value: ReturnType<typeof publicProduct>[] } | undefined;
+
+export function invalidateProductsList(): void {
+  listCache = undefined;
+}
+
 productsRouter.get('/products', async (_request, response, next) => {
   try {
+    if (listCache && listCache.expires > Date.now()) {
+      response.set('Cache-Control', 'public, max-age=60').json({ products: listCache.value });
+      return;
+    }
     let products;
     try {
       const snapshot = await getDb().collection('products').where('active', '==', true).get();
@@ -48,7 +61,9 @@ productsRouter.get('/products', async (_request, response, next) => {
     }
 
     products.sort((a, b) => a.name.localeCompare(b.name));
-    response.json({ products: products.map(publicProduct) });
+    const list = products.map(publicProduct);
+    listCache = { expires: Date.now() + LIST_TTL_MS, value: list };
+    response.set('Cache-Control', 'public, max-age=60').json({ products: list });
   } catch (error) {
     next(error);
   }

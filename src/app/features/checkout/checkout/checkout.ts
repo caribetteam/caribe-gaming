@@ -14,15 +14,25 @@ import { CarrinhoFacade } from '../../../core/facades/carrinho.facade';
 import { AuthFacade } from '../../../core/facades/auth.facade';
 import {
   CheckoutApiService,
+  DadosPagamento,
   MetodoPagamento,
   ModoPagamento,
   PEDIDO_PAGO,
   Pedido,
   mensagemDeErro,
 } from '../../../core/services/checkout-api.service';
+import {
+  FormularioCartao,
+  MercadoPagoSdkService,
+} from '../../../core/services/mercado-pago-sdk.service';
 
 type Metodo = MetodoPagamento;
-type Etapa = 'dados' | 'pix' | 'boleto';
+type Etapa = 'dados' | 'pix' | 'boleto' | 'cartao';
+
+/** E-mail que aparece no formulário de cartão do Mercado Pago (o pagador é sempre o de teste). */
+const EMAIL_PAGADOR_TESTE = 'test_payer@example.com';
+/** De quanto em quanto tempo o site pergunta se o Pix/boleto foi pago. */
+const INTERVALO_CONSULTA_MS = 5000;
 
 interface BoletoGerado {
   linhaDigitavel: string;
@@ -151,6 +161,42 @@ function gerarBoleto(total: number, vencimento: Date): BoletoGerado {
   return { linhaDigitavel, vencimento: vencimento.toLocaleDateString('pt-BR'), barras };
 }
 
+// Código de barras de boleto (Intercalado 2 de 5, 44 dígitos): N = barra fina, W = grossa.
+const PADROES_ITF = ['NNWWN', 'WNNNW', 'NWNNW', 'WWNNN', 'NNWNW', 'WNWNN', 'NWWNN', 'NNNWW', 'WNNWN', 'NWNWN'];
+
+function barrasItf(codigo: string): { w: number; preta: boolean }[] {
+  const digitos = codigo.replace(/\D/g, '');
+  if (!digitos || digitos.length % 2 !== 0) return [];
+  const fina = 1;
+  const grossa = 3;
+  const barras: { w: number; preta: boolean }[] = [];
+  const adicionar = (larguras: number[]) =>
+    larguras.forEach((w, i) => barras.push({ w, preta: i % 2 === 0 }));
+
+  adicionar([fina, fina, fina, fina]); // início
+  for (let i = 0; i < digitos.length; i += 2) {
+    const pretas = PADROES_ITF[Number(digitos[i])];
+    const brancas = PADROES_ITF[Number(digitos[i + 1])];
+    const par: number[] = [];
+    for (let j = 0; j < 5; j++) {
+      par.push(pretas[j] === 'W' ? grossa : fina, brancas[j] === 'W' ? grossa : fina);
+    }
+    adicionar(par);
+  }
+  adicionar([grossa, fina, fina]); // fim
+  return barras;
+}
+
+/** 47 dígitos → 00000.00000 00000.000000 00000.000000 0 00000000000000 */
+function formatarLinhaDigitavel(linha: string): string {
+  const d = linha.replace(/\D/g, '');
+  if (d.length !== 47) return linha;
+  return (
+    `${d.slice(0, 5)}.${d.slice(5, 10)} ${d.slice(10, 15)}.${d.slice(15, 21)} ` +
+    `${d.slice(21, 26)}.${d.slice(26, 32)} ${d[32]} ${d.slice(33)}`
+  );
+}
+
 @Component({
   selector: 'app-checkout',
   standalone: true,
@@ -166,10 +212,37 @@ export class Checkout implements OnInit, OnDestroy {
   private router = inject(Router);
   private platformId = inject(PLATFORM_ID);
   private fb = inject(FormBuilder);
+  private mercadoPagoSdk = inject(MercadoPagoSdkService);
 
   // estado geral
-  /** demo: telas simuladas + /demo-pay; mercadopago: paga no site do Mercado Pago. */
+  /** demo: telas simuladas + /demo-pay; mercadopago: Mercado Pago dentro do site (conta de teste). */
   modo = signal<ModoPagamento>('demo');
+  /** Public Key do Mercado Pago (vem do backend). */
+  private publicKey: string | null = null;
+
+  // Mercado Pago
+  /** QR code do Pix / boleto gerados pelo Mercado Pago. */
+  dadosMp = signal<DadosPagamento | null>(null);
+  /** Boleto do Mercado Pago desenhado aqui (o PDF de teste dele não abre). */
+  boletoMp = computed(() => {
+    const dados = this.dadosMp();
+    if (!dados?.digitable_line) return null;
+    return {
+      linhaDigitavel: formatarLinhaDigitavel(dados.digitable_line),
+      barras: barrasItf(dados.barcode ?? ''),
+    };
+  });
+  /** Formulário de cartão do Mercado Pago ainda carregando. */
+  carregandoCartao = signal<boolean>(false);
+  private formularioCartao?: FormularioCartao;
+  private consulta?: ReturnType<typeof setInterval>;
+  readonly cartaoTeste = {
+    numero: '5480 8328 0103 3311',
+    validade: '11/30',
+    cvv: '123',
+    titular: 'APRO',
+    cpf: '123.456.789-09',
+  };
   etapa = signal<Etapa>('dados');
   compraFinalizada = signal<boolean>(false);
   metodoPagamento = signal<Metodo>('pix');
@@ -269,9 +342,11 @@ export class Checkout implements OnInit, OnDestroy {
 
     if (!isPlatformBrowser(this.platformId)) return;
 
-    this.checkoutApi.modoPagamento().subscribe({
-      next: (modo) => {
-        this.modo.set(modo);
+    this.checkoutApi.configPagamento().subscribe({
+      next: (config) => {
+        // Sem Public Key não há como mostrar o formulário de cartão: fica no modo simulado.
+        this.modo.set(config.modo === 'mercadopago' && config.publicKey ? 'mercadopago' : 'demo');
+        this.publicKey = config.publicKey;
         this.selecionarPagamento(this.metodoPagamento());
       },
       error: () => this.modo.set('demo'),
@@ -282,6 +357,7 @@ export class Checkout implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.limparTimers();
+    this.desmontarCartao();
   }
 
   // ---------- auxiliares de tela ----------
@@ -296,7 +372,9 @@ export class Checkout implements OnInit, OnDestroy {
 
   get rotuloBotao(): string {
     if (this.processandoPagamento()) return 'Processando...';
-    if (this.modo() === 'mercadopago') return 'Continuar no Mercado Pago';
+    if (this.modo() === 'mercadopago' && this.metodoPagamento() === 'cartao') {
+      return 'Continuar para os dados do cartão';
+    }
     switch (this.metodoPagamento()) {
       case 'pix':
         return 'Gerar QR Code PIX';
@@ -416,12 +494,7 @@ export class Checkout implements OnInit, OnDestroy {
     }
 
     if (pedido.payment_mode === 'mercadopago') {
-      if (!pedido.payment_url) {
-        this.processandoPagamento.set(false);
-        this.erroPagamento.set('O Mercado Pago não devolveu o link de pagamento. Tente novamente.');
-        return;
-      }
-      window.location.assign(pedido.payment_url);
+      this.seguirNoMercadoPago(pedido);
       return;
     }
 
@@ -440,12 +513,164 @@ export class Checkout implements OnInit, OnDestroy {
 
   voltarParaDados(): void {
     this.limparTimers();
+    this.desmontarCartao();
+    this.dadosMp.set(null);
     this.processandoPagamento.set(false);
     this.etapa.set('dados');
     this.pedido.set(null);
     // trocar a forma de pagamento gera outro pedido
     this.chaveIdempotencia = this.novaChave();
     this.guardarPedido(null);
+  }
+
+  // ---------- Mercado Pago (dentro do site, conta de teste) ----------
+
+  private seguirNoMercadoPago(pedido: Pedido): void {
+    this.processandoPagamento.set(false);
+
+    if (pedido.payment_method === 'cartao') {
+      this.etapa.set('cartao');
+      // espera o Angular desenhar o container antes de montar o formulário
+      this.agendar(() => this.montarCartao(pedido), 0);
+      return;
+    }
+
+    const dados = pedido.payment_data ?? null;
+    if (!dados || (pedido.payment_method === 'pix' ? !dados.qr_code : !dados.digitable_line && !dados.ticket_url)) {
+      this.erroPagamento.set('O Mercado Pago não gerou o pagamento. Tente novamente.');
+      this.voltarParaDadosComErro();
+      return;
+    }
+
+    this.dadosMp.set(dados);
+    if (pedido.payment_method === 'pix') {
+      this.pixCodigo.set(dados.qr_code ?? '');
+      this.etapa.set('pix');
+    } else {
+      this.etapa.set('boleto');
+    }
+    this.acompanharPagamento(pedido.id);
+  }
+
+  private async montarCartao(pedido: Pedido): Promise<void> {
+    if (!this.publicKey) {
+      this.erroPagamento.set('Pagamento com cartão indisponível no momento.');
+      return;
+    }
+    this.desmontarCartao();
+    this.carregandoCartao.set(true);
+    try {
+      this.formularioCartao = await this.mercadoPagoSdk.montarFormularioCartao({
+        publicKey: this.publicKey,
+        containerId: 'mp-cartao',
+        valor: pedido.total_cents / 100,
+        emailPagador: EMAIL_PAGADOR_TESTE,
+        aoFicarPronto: () => this.carregandoCartao.set(false),
+        aoErro: (mensagem) => {
+          this.carregandoCartao.set(false);
+          this.erroPagamento.set(mensagem);
+        },
+        aoEnviar: (dados) => this.pagarCartaoMp(pedido.id, dados),
+      });
+    } catch (erro) {
+      this.carregandoCartao.set(false);
+      this.erroPagamento.set(
+        erro instanceof Error ? erro.message : 'Não foi possível abrir o formulário de cartão.',
+      );
+    }
+  }
+
+  /** Recebe o cartão já tokenizado pelo Mercado Pago e pede ao backend para cobrar. */
+  private pagarCartaoMp(
+    pedidoId: string,
+    dados: { token: string; payment_method_id: string; installments: number },
+  ): Promise<void> {
+    this.erroPagamento.set(null);
+    this.processandoPagamento.set(true);
+    return new Promise<void>((resolve, reject) => {
+      this.checkoutApi
+        .pagarComCartao(pedidoId, {
+          token: dados.token,
+          paymentMethodId: dados.payment_method_id,
+          installments: Number(dados.installments) || 1,
+        })
+        .subscribe({
+          next: (pedido) => {
+            this.processandoPagamento.set(false);
+            if (PEDIDO_PAGO.includes(pedido.status)) {
+              resolve();
+              this.concluirCompra(pedido);
+            } else {
+              this.erroPagamento.set('Pagamento em análise pelo Mercado Pago. Acompanhe em Meus pedidos.');
+              reject(new Error('pending'));
+            }
+          },
+          error: (erro) => {
+            this.processandoPagamento.set(false);
+            this.erroPagamento.set(mensagemDeErro(erro, 'Não foi possível pagar com este cartão.'));
+            reject(erro);
+          },
+        });
+    });
+  }
+
+  private desmontarCartao(): void {
+    try {
+      this.formularioCartao?.desmontar();
+    } catch {
+      /* já removido */
+    }
+    this.formularioCartao = undefined;
+    this.carregandoCartao.set(false);
+  }
+
+  /** Pergunta ao backend (que pergunta ao Mercado Pago) se o Pix/boleto já foi pago. */
+  private acompanharPagamento(pedidoId: string): void {
+    this.pararConsulta();
+    this.consulta = setInterval(() => {
+      this.checkoutApi.obterPedido(pedidoId).subscribe({
+        next: (pedido) => {
+          if (PEDIDO_PAGO.includes(pedido.status)) {
+            this.concluirCompra(pedido);
+          } else if (pedido.status === 'failed' || pedido.status === 'cancelled') {
+            this.erroPagamento.set('O pagamento expirou ou foi cancelado. Gere um novo para continuar.');
+            this.voltarParaDadosComErro();
+          }
+        },
+        error: () => {
+          /* tenta de novo no próximo ciclo */
+        },
+      });
+    }, INTERVALO_CONSULTA_MS);
+  }
+
+  private pararConsulta(): void {
+    if (this.consulta) {
+      clearInterval(this.consulta);
+      this.consulta = undefined;
+    }
+  }
+
+  /** Volta para os dados mantendo a mensagem de erro na tela. */
+  private voltarParaDadosComErro(): void {
+    const erro = this.erroPagamento();
+    this.voltarParaDados();
+    this.erroPagamento.set(erro);
+  }
+
+  /** Conta de teste: o Pix/boleto de teste não tem como ser pago, então o botão confirma. */
+  private simularPagamentoMp(): void {
+    const pedido = this.pedido();
+    if (!pedido || this.compraFinalizada() || this.processandoPagamento()) return;
+    this.erroPagamento.set(null);
+    this.processandoPagamento.set(true);
+    this.checkoutApi.simularPagamento(pedido.id).subscribe({
+      next: (pago) => this.concluirCompra(pago),
+      error: (erro) => {
+        this.processandoPagamento.set(false);
+        this.erroPagamento.set(mensagemDeErro(erro, 'Não foi possível confirmar o pagamento.'));
+      },
+    });
   }
 
   // ---------- PIX (simulado) ----------
@@ -499,6 +724,10 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   simularPagamentoAgora(): void {
+    if (this.dadosMp()) {
+      this.simularPagamentoMp();
+      return;
+    }
     this.confirmarPagamentoDemo();
   }
 
@@ -514,6 +743,10 @@ export class Checkout implements OnInit, OnDestroy {
   }
 
   simularPagamentoBoleto(): void {
+    if (this.dadosMp()) {
+      this.simularPagamentoMp();
+      return;
+    }
     if (this.processandoPagamento()) return;
     this.processandoPagamento.set(true);
     this.agendar(() => this.confirmarPagamentoDemo(), 2500);
@@ -580,6 +813,13 @@ export class Checkout implements OnInit, OnDestroy {
             `Pedido ${pedido.order_number}: pagamento em análise. Assim que o Mercado Pago confirmar, ` +
               'as chaves aparecem em Meu perfil → Meus pedidos e chegam por e-mail.',
           );
+        } else if (
+          pedido.payment_mode === 'mercadopago' &&
+          pedido.payment_method !== 'cartao' &&
+          pedido.payment_data
+        ) {
+          // Pix/boleto do Mercado Pago ainda em aberto: mostra de novo o mesmo QR code/boleto
+          this.seguirNoMercadoPago(pedido);
         } else {
           // pedido pendente desta aba: começa de novo (outro pedido)
           this.guardarPedido(null);
@@ -619,6 +859,8 @@ export class Checkout implements OnInit, OnDestroy {
     if (this.compraFinalizada()) return;
 
     this.limparTimers();
+    this.desmontarCartao();
+    this.dadosMp.set(null);
     this.pedido.set(pedido);
     this.guardarPedido(null);
 
@@ -680,5 +922,6 @@ export class Checkout implements OnInit, OnDestroy {
       clearInterval(this.intervalo);
       this.intervalo = undefined;
     }
+    this.pararConsulta();
   }
 }

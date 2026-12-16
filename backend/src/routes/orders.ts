@@ -7,7 +7,10 @@ import {
   getOrderForUser,
   listOrdersForUser,
   payOrderDemo,
+  payOrderWithCard,
   reconcilePayment,
+  refreshPendingPayment,
+  simulateTestPayment,
 } from '../services/order.js';
 import { getAuthenticatedUserId, requireAuth } from '../middleware/auth.js';
 import { HttpError } from '../middleware/error-handler.js';
@@ -56,9 +59,19 @@ ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => 
       .optional()
       .parse(request.query['payment_id'] || undefined);
 
-    const order = await getOrderForUser(userId, orderId);
+    let order = await getOrderForUser(userId, orderId);
     if (!order) {
       throw new HttpError(404, 'Pedido não encontrado.', 'order_not_found');
+    }
+
+    // Pix/boleto pendente: o site consulta aqui de tempos em tempos; o backend pergunta ao Mercado Pago.
+    if (order.status === 'payment_pending' && order.payment_mode === 'mercadopago') {
+      try {
+        await refreshPendingPayment(orderId, request.log.child({ userId }));
+        order = (await getOrderForUser(userId, orderId)) ?? order;
+      } catch (error) {
+        request.log.warn('pending payment refresh failed', { orderId, error });
+      }
     }
 
     if (paymentId) {
@@ -76,6 +89,35 @@ ordersRouter.get('/orders/:id', requireAuth, async (request, response, next) => 
         ? new HttpError(400, 'Pedido ou pagamento inválido.', 'invalid_order_query')
         : error,
     );
+  }
+});
+
+const cardPaymentSchema = z.object({
+  token: z.string().trim().regex(/^[A-Za-z0-9-]{16,64}$/),
+  paymentMethodId: z.string().trim().regex(/^[a-z0-9_]{2,30}$/),
+  installments: z.number().int().min(1).max(12),
+});
+
+/** Cartão: o site tokeniza o cartão com o Mercado Pago e manda só o token para cá. */
+ordersRouter.post('/orders/:id/card-payment', requireAuth, async (request, response, next) => {
+  try {
+    const orderId = orderIdSchema.parse(request.params['id']);
+    const card = cardPaymentSchema.parse(request.body);
+    const order = await payOrderWithCard(getAuthenticatedUserId(request), orderId, card, request.log);
+    response.json({ order });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new HttpError(400, 'Dados do cartão inválidos.', 'invalid_card_payment') : error);
+  }
+});
+
+/** Conta de teste do Mercado Pago: confirma um Pix/boleto de teste (que não tem como ser pago). */
+ordersRouter.post('/orders/:id/simulate-payment', requireAuth, async (request, response, next) => {
+  try {
+    const orderId = orderIdSchema.parse(request.params['id']);
+    const order = await simulateTestPayment(getAuthenticatedUserId(request), orderId, request.log);
+    response.json({ order });
+  } catch (error) {
+    next(error instanceof z.ZodError ? new HttpError(400, 'Pedido inválido.', 'invalid_order_id') : error);
   }
 });
 
